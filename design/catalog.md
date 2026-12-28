@@ -385,6 +385,7 @@ ANIHONNE_MODEL_IMAGE_QUALITY=85
 catalog sync  # 从数据源增量同步（包括上述的标注、预处理、入库等工序）
 catalog import-legacy # 导入现有 reference/animeshot_downloader.py 产生的图像和元数据（也包括上述的标注、预处理、入库等工序）
 catalog optimize # 优化数据库索引
+catalog delete   # 删除条目
 
 # 如果未来 animeshot 不运营了，我自己承担图像上传等服务，那么就需要有 HTTP API 服务了，不过这个暂且不实现
 # catalog serve
@@ -435,3 +436,60 @@ catalog import-legacy
 ```
 
 主要做的其实就是产生存入 SQLite 库的索引数据，并根据策略看看是否把图像传输到 S3 存储桶中。  
+
+### 3.3. catalog delete
+
+根据 `image_id` 删除指定条目，会根据配置一并删除图像文件。  
+
+```bash
+catalog delete
+  -h, --help
+  --data-dir xxx
+  --shots-storage xxx
+  ...
+  --dry-run       # 预览将要删除的条目
+  --delete-meta   # 同时从本地的 ids.comma, metadata 中移除掉
+  IMAGE_ID [IMAGE_ID ...]
+```
+
+支持删除多张截图:  
+
+```bash
+catalog delete abc123 def456 ghi789
+```
+
+#### 删除流程
+
+首先获取待删除截图的内部 ID，以及可能需要删除的图像路径:  
+
+```sql
+SELECT id, image_id, image_path
+FROM anihonne_shots
+WHERE image_id IN (:image_id1, :image_id2);
+```
+
+随后执行:  
+
+```sql
+BEGIN IMMEDIATE;
+
+-- 删除主索引
+DELETE FROM anihonne_shots_fts
+WHERE rowid IN (:id1, :id2);
+
+-- 删除拼音索引
+DELETE FROM anihonne_shots_pinyin_fts
+WHERE rowid IN (:id1, :id2);
+
+-- 删除原始数据
+DELETE FROM anihonne_shots
+WHERE id IN (:id1, :id2);
+
+COMMIT;
+```
+
+实际实现时，ID 查询也最好放到同一个事务中。
+
+* 别忘了启用 `PRAGMA foreign_keys = ON;`
+
+这之后再根据配置删除本地或者 S3 存储中的图像文件。
