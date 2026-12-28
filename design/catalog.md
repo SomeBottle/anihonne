@@ -201,8 +201,15 @@ CREATE TABLE anihonne_tags (
     label TEXT NOT NULL CHECK (
         length(label) BETWEEN 1 AND 8
     ),
+    usage_count INTEGER NOT NULL DEFAULT 0 CHECK (
+        usage_count >= 0
+    ), -- 统计每个标签的使用数量
     UNIQUE (type, label)
 );
+
+-- 新增联合索引，同时满足按标签类型筛选、按使用频率排序的需求
+CREATE INDEX idx_tags_type_usage
+ON anihonne_tags(type, usage_count DESC, label ASC);
 ```
 
 * 这里额外还会记录画面中的物品 `objects`，可供后期筛选用。  
@@ -226,24 +233,29 @@ ON anihonne_shots_tags_rel(tag_id);
 
 > 使用外键不要忘了启用 `PRAGMA foreign_keys = ON;`  
 
-
-**特殊考量**: 标签表还能解决 prompt 中 emotions, actions, tones 膨胀的问题，如果标签非常多，就不一定需要把所有标签传给模型，而是统计各标签使用频率:  
+为了实时更新标签表中的 `usage_count`，新增截图和标签的关联时，需要引入触发器来进行维护:  
 
 ```sql
-SELECT
-    t.label,
-    (
-        SELECT COUNT(*)
-        FROM anihonne_shots_tags_rel AS r
-        WHERE r.tag_id = t.id
-    ) AS usage_count
-FROM anihonne_tags AS t
-WHERE t.type = ?
-ORDER BY usage_count DESC, t.label ASC
-LIMIT 120;
+-- 新增关联时用到
+CREATE TRIGGER trg_shot_tags_insert
+AFTER INSERT ON anihonne_shots_tags_rel
+BEGIN
+    UPDATE anihonne_tags
+    SET usage_count = usage_count + 1
+    WHERE id = NEW.tag_id;
+END;
+
+-- 删除关联时用到
+CREATE TRIGGER trg_shot_tags_delete
+AFTER DELETE ON anihonne_shots_tags_rel
+BEGIN
+    UPDATE anihonne_tags
+    SET usage_count = usage_count - 1
+    WHERE id = OLD.tag_id;
+END;
 ```
 
-随后根据使用频率从高到低，仅选择前面一部分标签加入（如这里是每种标签类别的前 120 个）。  
+**特殊考量**: 标签表还能解决 prompt 中 emotions, actions, tones 膨胀的问题，如果标签非常多，就不一定需要把所有标签传给模型，而是结合各标签使用频率，根据使用频率从高到低，仅选择前面一部分标签加入 prompt（如前 120 个），这一点可以依靠环境变量 `ANIHONNE_MODEL_PROMPT_MAX_TAGS_PER_TYPE` 配置。  
 
 ### 2.3. 索引写入
 
@@ -334,7 +346,7 @@ INSERT INTO anihonne_shots_pinyin_fts (
 
 catalog 为命令行工具形式（毕竟目前所有任务基本上都是批处理任务）。  
 
-除了上面提到的 `ANIHONNE_DATA_DIR`, `ANIHONNE_SHOTS_STORAGE` 两个环境变量外还支持这些: 
+除了上面提到的环境变量外还支持这些: 
 
 ```bash
 # 可选，若不指定则默认在 $ANIHONNE_DATA_DIR/db/anihonne.db
@@ -370,7 +382,7 @@ catalog sync  # 从数据源增量同步（包括上述的标注、预处理、�
 catalog import-legacy # 导入现有 reference/animeshot_downloader.py 产生的图像和元数据（也包括上述的标注、预处理、入库等工序）
 catalog optimize # 优化数据库索引
 
-# 如果未来 animeshot 不运营了，我自己承担图像上传等操作，那么就需要有 HTTP API 服务了，不过这个暂且不实现
+# 如果未来 animeshot 不运营了，我自己承担图像上传等服务，那么就需要有 HTTP API 服务了，不过这个暂且不实现
 # catalog serve
 ```
 
