@@ -63,6 +63,8 @@ AniHonne/
 ...
 ```
 
-整体结构划分不用太复杂，**由 `internal` 包共享一些共用逻辑**。`catalog` 和 `search` 为两个独立的 main package。  
+以上仅为初步设计。整体结构划分不用太复杂，**由 `internal` 包共享一些共用逻辑**。`catalog` 和 `search` 为两个独立的 main package。
+
+* `internal` 包内还可以有 `utils` 包这种承载一些共用的小工具方法的包。
 
 整体共用一套依赖管理。  
