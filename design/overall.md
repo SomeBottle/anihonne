@@ -18,15 +18,51 @@ AniHonne 旨在增强 [bitinn/animeshot2](https://github.com/bitinn/animeshot2) 
 
 ## search
 
-对用户开放**仅一个接口**（目前是这样），用户传入一个查询字符串来检索动画截图。
+对用户开放**查询接口**（目前是这样），一个用于让用户查询现有标签，另一个则让用户可以传入一个查询字符串来检索动画截图。
 
 [Search 部分设计](./search.md)  
 
+## 目录结构初步划分
 
-<!-- 有颜文字、有英文
+```bash
+AniHonne/
+├── go.mod
+├── go.sum
+│
+├── catalog/
+│   ├── main.go          # CLI 入口
+│   ├── config.go        # catalog 专属配置
+│   ├── sync.go          # catalog sync
+│   ├── import.go        # catalog import-legacy
+│   ├── delete.go        # catalog delete
+│   ├── optimize.go      # catalog optimize
+│   ├── crawler.go       # AnimeShot 数据抓取
+│   ├── model.go         # 多模态 API 调用
+│   ├── prompt.txt       # 标注提示词，可用 go:embed 嵌入
+│   └── index.go         # 标注结果处理及索引写入
+│
+├── search/
+│   ├── main.go          # HTTP 服务入口
+│   ├── config.go        # search 专属配置
+│   ├── server.go        # 路由注册及公共响应
+│   ├── query.go         # POST /v1/query
+│   ├── tags.go          # GET /v1/tags
+│   └── ratelimit.go     # 接口限频
+│
+├── internal/
+│   ├── database/
+│   │   ├── database.go  # SQLite 连接、扩展加载
+│   │   └── schema.sql   # 建表、索引及触发器，可用 go:embed 嵌入
+│   ├── normalize/
+│   │   └── normalize.go # 文本规范化
+│   └── storage/
+│       ├── storage.go   # 存储公共逻辑
+│       ├── local.go     # 本地存储
+│       └── s3.go        # S3 存储
+│
+...
+```
 
-防图片撞车 (图像像素层面的相似度)
+整体结构划分不用太复杂，**由 `internal` 包共享一些共用逻辑**。`catalog` 和 `search` 为两个独立的 main package。  
 
-上传图片审核
-
-限频 -->
+整体共用一套依赖管理。  
