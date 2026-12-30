@@ -386,6 +386,7 @@ catalog sync  # 从数据源增量同步（包括上述的标注、预处理、�
 catalog import-legacy # 导入现有 reference/animeshot_downloader.py 产生的图像和元数据（也包括上述的标注、预处理、入库等工序）
 catalog optimize # 优化数据库索引
 catalog delete   # 删除条目
+catalog annotate # 用来测试模型标注效果
 
 # 如果未来 animeshot 不运营了，我自己承担图像上传等服务，那么就需要有 HTTP API 服务了，不过这个暂且不实现
 # catalog serve
@@ -493,3 +494,25 @@ COMMIT;
 * 别忘了启用 `PRAGMA foreign_keys = ON;`
 
 这之后再根据配置删除本地或者 S3 存储中的图像文件。
+
+### 3.4. catalog annotate
+
+输入为一张图像的路径，将标注结果输出到终端，用来测试模型在当前配置下标注效果：  
+
+```bash
+catalog annotate
+  -h, --help
+  --data-dir xxx
+  --subtitle "<subtitle>" # 指定 subtitle
+  ...
+  IMAGE_PATH
+```
+
+**输出及行为：**
+
+* 复用正常标注流程的模型配置、提示词、现有标签及标注结果校验逻辑
+* 标注成功时，将经过校验和规范化的结果以格式化（带 indent） JSON 输出至 stdout
+* 模型拒绝标注时，向 stdout 输出 `REJECTED`
+* 运行日志、模型调用统计及错误信息输出至 stderr
+* 命令正常执行时退出码为 0，发生错误时返回非零退出码
+* 不写入数据库、不更新索引、不保存图像及标注结果
