@@ -243,3 +243,25 @@ func queryJSON(t *testing.T, value any) string {
 	}
 	return string(encoded)
 }
+
+// requireNextQueryCursor 断言查询结果还有下一页并返回响应中的游标
+// t 是当前测试
+// data 是 /v1/query 的成功响应数据
+func requireNextQueryCursor(t *testing.T, data queryData) string {
+	t.Helper()
+	if !data.Pagination.HasMore || data.Pagination.Cursor == nil || *data.Pagination.Cursor == "" {
+		t.Fatalf("应还有下一页和 cursor，pagination=%+v", data.Pagination)
+	}
+	return *data.Pagination.Cursor
+}
+
+// requireNextTagCursor 断言标签结果还有下一页并返回响应中的游标
+// t 是当前测试
+// data 是 /v1/tags 的成功响应数据
+func requireNextTagCursor(t *testing.T, data tagsData) string {
+	t.Helper()
+	if !data.Pagination.HasMore || data.Pagination.Cursor == nil || *data.Pagination.Cursor == "" {
+		t.Fatalf("应还有下一页和 cursor，pagination=%+v", data.Pagination)
+	}
+	return *data.Pagination.Cursor
+}

@@ -22,10 +22,18 @@ const (
 	maxQueryBodyBytes = 64 << 10
 	// sourceShotBaseURL 是 animeshot 详情页的固定前缀
 	sourceShotBaseURL = "https://as2.bitinn.net/shot/"
+	// mainShotBM25 是主索引 BM25 的字段权重，顺序依次为 subtitle、emotions、actions、tones、objects、meaning、intents、search_queries
+	mainShotBM25 = `bm25(
+		anihonne_shots_fts,
+		5.0, 2.0, 2.0, 2.0,
+		1.0, 1.5, 2.0, 2.0
+	)`
+	// pinyinShotBM25 是拼音索引的默认 BM25 分数，该表只有一个 subtitle 字段
+	pinyinShotBM25 = `bm25(anihonne_shots_pinyin_fts)`
 )
 
 var (
-	// errInvalidSearchQuery 表示 simple_query() 无法把输入转换为合法的 FTS5 表达式
+	// errInvalidSearchQuery 表示全文查询表达式无法解析，调用方应把它作为请求错误处理
 	errInvalidSearchQuery = errors.New("查询表达式不合法")
 )
 
@@ -35,8 +43,8 @@ type queryRequest struct {
 	Q string `json:"q"`
 	// Filters 是可选的筛选条件
 	Filters *queryFilters `json:"filters"`
-	// Page 是可选页码，nil 表示未提供并使用第 1 页
-	Page *int `json:"page"`
+	// Cursor 是可选的上页游标，nil 表示从第一页开始
+	Cursor *string `json:"cursor"`
 }
 
 // queryFilters 是查询接口当前支持的筛选字段
@@ -51,8 +59,8 @@ type parsedQuery struct {
 	Q string
 	// Tags 是去重并校验为正整数的标签 ID
 	Tags []int64
-	// Page 是最终生效的页码
-	Page int
+	// Cursor 是已解码并校验的上一页游标，nil 表示第一页
+	Cursor *queryCursor
 }
 
 // queryItem 是查询结果中的单张截图
@@ -76,7 +84,15 @@ type queryData struct {
 	// Items 是当前页的截图列表
 	Items []queryItem `json:"items"`
 	// Pagination 是分页信息
-	Pagination pagination `json:"pagination"`
+	Pagination queryPagination `json:"pagination"`
+}
+
+// queryPagination 是 /v1/query 的分页信息
+type queryPagination struct {
+	// Cursor 是下一页游标，没有下一页时为 nil
+	Cursor *string `json:"cursor"`
+	// HasMore 表示后面是否还有下一页
+	HasMore bool `json:"has_more"`
 }
 
 // shotRow 是查询截图主表得到的中间行
@@ -93,6 +109,54 @@ type shotRow struct {
 	subtitle string
 	// createdAt 是创建时间，Unix 秒
 	createdAt int64
+	// priority 是命中的最高匹配优先级，q 为空时为 0
+	priority int
+	// score 是最高优先级对应的 BM25 分数，q 为空时为 0
+	score float64
+}
+
+// fullTextExpressions 保存一次非空查询需要的三种基础 MATCH 表达式
+type fullTextExpressions struct {
+	// phraseMatch 是规范化后的 q 直接加双引号并转义内部双引号得到的完整短语查询
+	phraseMatch string
+	// jiebaMatch 是 jieba_query(q) 生成的词组匹配表达式
+	jiebaMatch string
+	// simpleMatch 是 simple_query(q) 生成的逐字匹配表达式，也用于拼音索引
+	simpleMatch string
+	// usePinyin 表示查询包含 ASCII 字母，需要额外查询拼音索引表
+	usePinyin bool
+}
+
+// fullTextTier 是单个匹配级别对应的索引表、优先级和 MATCH 表达式
+type fullTextTier struct {
+	// priority 是设计文档约定的匹配优先级，数值越小优先级越高
+	priority int
+	// expression 是传给 FTS5 MATCH 的表达式
+	expression string
+	// pinyinIndex 表示是否查询拼音索引表；false 表示查询主索引表
+	pinyinIndex bool
+}
+
+// tiers 按 priority 升序生成匹配级别，并跳过与更高优先级表达式完全相同的主索引查询
+func (e fullTextExpressions) tiers() []fullTextTier {
+	tiers := make([]fullTextTier, 0, 4)
+	// priority 0 是完整短语匹配，始终最先执行
+	if e.phraseMatch != "" {
+		tiers = append(tiers, fullTextTier{priority: 0, expression: e.phraseMatch})
+	}
+	// jieba 表达式与完整短语相同时跳过，避免同表重复扫描
+	if e.jiebaMatch != "" && e.jiebaMatch != e.phraseMatch {
+		tiers = append(tiers, fullTextTier{priority: 1, expression: e.jiebaMatch})
+	}
+	// simple 表达式已被更高优先级主索引查询覆盖时不再追加
+	if e.simpleMatch != "" && e.simpleMatch != e.phraseMatch && e.simpleMatch != e.jiebaMatch {
+		tiers = append(tiers, fullTextTier{priority: 2, expression: e.simpleMatch})
+	}
+	// 只有查询可能出现拼音扩展时才扫描拼音索引
+	if e.usePinyin && e.simpleMatch != "" {
+		tiers = append(tiers, fullTextTier{priority: 3, expression: e.simpleMatch, pinyinIndex: true})
+	}
+	return tiers
 }
 
 // handleQuery 处理已验证方法和限频的 POST /v1/query 请求
@@ -149,13 +213,6 @@ func parseQueryRequest(r *http.Request, limit int) (parsedQuery, error) {
 		return result, errors.New("q 最多只能有 50 个 Unicode 码点")
 	}
 	result.Q = normalize.NormalizeText(request.Q)
-	result.Page = 1
-	if request.Page != nil {
-		result.Page = *request.Page
-		if result.Page < 1 || result.Page > maxSearchPage {
-			return result, fmt.Errorf("page 必须在 1 到 %d 之间", maxSearchPage)
-		}
-	}
 	seen := make(map[int64]struct{})
 	if request.Filters != nil {
 		for _, tagID := range request.Filters.Tags {
@@ -171,6 +228,15 @@ func parseQueryRequest(r *http.Request, limit int) (parsedQuery, error) {
 	}
 	if len(result.Tags) > 10 {
 		return result, errors.New("filters.tags 去重后最多只能有 10 个标签 ID")
+	}
+	if request.Cursor != nil {
+		if raw := strings.TrimSpace(*request.Cursor); raw != "" {
+			cursor, err := decodeQueryCursor(raw)
+			if err != nil {
+				return result, err
+			}
+			result.Cursor = cursor
+		}
 	}
 	if limit < 1 {
 		return result, errors.New("服务分页配置必须大于 0")
@@ -195,69 +261,63 @@ func ensureSingleJSONValue(decoder *json.Decoder) error {
 // ctx 用于取消查询和事务
 // params 是通过校验的规范化查询条件
 func (a *api) searchShots(ctx context.Context, params parsedQuery) (queryData, error) {
-	result := queryData{Items: []queryItem{}, Pagination: pagination{Page: params.Page}}
+	result := queryData{Items: []queryItem{}, Pagination: queryPagination{}}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return result, fmt.Errorf("开始查询事务: %w", err)
 	}
 	defer tx.Rollback()
 
-	match := ""
-	usesJieba := false
+	var expressions *fullTextExpressions
 	if params.Q != "" {
-		var err error
-		match, err = buildMatchExpression(ctx, tx, params.Q, true)
+		built, err := buildFullTextExpressions(ctx, tx, params.Q)
 		if err != nil {
 			return result, err
 		}
-		if match != "" {
-			usesJieba = true
-		} else {
-			match, err = buildMatchExpression(ctx, tx, params.Q, false)
-			if err != nil {
-				return result, err
-			}
-			if match == "" {
-				return result, nil
-			}
-		}
+		expressions = &built
 	}
 
 	limit := a.cfg.QueryPaginationLimit
-	offset := int64(params.Page-1) * int64(limit)
-	rows, err := queryShotPage(ctx, tx, match, params.Tags, int64(limit)+1, offset)
-	if err != nil {
-		return result, classifyQueryError(err)
-	}
-	if usesJieba && len(rows) == 0 {
-		// 只有 jieba 在当前查询和标签筛选下完全没有结果时才回退逐字查询
-		// 后续页为空时通过查询第一页确认究竟是词级分词无命中，还是仅仅翻过了末页
-		noJiebaHits := offset == 0
-		if !noJiebaHits {
-			probe, probeErr := queryShotPage(ctx, tx, match, params.Tags, 1, 0)
-			if probeErr != nil {
-				return result, classifyQueryError(probeErr)
-			}
-			noJiebaHits = len(probe) == 0
+	var rows []shotRow
+	if expressions == nil {
+		rows, err = queryShotPage(ctx, tx, nil, params.Tags, params.Cursor, int64(limit)+1)
+		if err != nil {
+			return result, classifyQueryError(err)
 		}
-		if noJiebaHits {
-			fallback, fallbackErr := buildMatchExpression(ctx, tx, params.Q, false)
-			if fallbackErr != nil {
-				return result, fallbackErr
+	} else {
+		tiers := expressions.tiers()
+		if len(tiers) == 0 {
+			return result, nil
+		}
+		// 先只查优先级 0，当前页不足 limit+1 条时再逐档加入后续档位
+		// 低优先级结果不会排在高优先级结果之前，因此逐档尝试当前页与一次查询所有档位等价
+		prefix := 1
+		for {
+			rows, err = queryShotPage(ctx, tx, tiers[:prefix], params.Tags, params.Cursor, int64(limit)+1)
+			if err != nil {
+				return result, classifyQueryError(err)
 			}
-			if fallback != "" {
-				rows, err = queryShotPage(ctx, tx, fallback, params.Tags, int64(limit)+1, offset)
-				if err != nil {
-					return result, classifyQueryError(err)
-				}
+			if len(rows) > limit || prefix == len(tiers) {
+				break
 			}
+			prefix++
 		}
 	}
-	hasMore := len(rows) > limit
-	if hasMore {
+	if len(rows) > limit {
+		last := rows[limit-1]
+		next, err := encodeCursor(queryCursor{
+			Priority:  last.priority,
+			Score:     last.score,
+			CreatedAt: last.createdAt,
+			ID:        last.id,
+		})
+		if err != nil {
+			return result, fmt.Errorf("编码下一页游标: %w", err)
+		}
+		result.Pagination.Cursor = &next
+		result.Pagination.HasMore = true
 		rows = rows[:limit]
 	}
-	result.Pagination.HasMore = hasMore
 	if len(rows) == 0 {
 		return result, nil
 	}
@@ -283,6 +343,31 @@ func (a *api) searchShots(ctx context.Context, params parsedQuery) (queryData, e
 			Tags:      tags,
 			CreatedAt: row.createdAt,
 		})
+	}
+	return result, nil
+}
+
+// buildFullTextExpressions 构造完整短语、jieba 词组和 simple 逐字三种查询的基础 MATCH 表达式
+// ctx 用于取消查询
+// tx 是当前读事务
+// q 是已经规范化的非空用户查询
+func buildFullTextExpressions(ctx context.Context, tx *sql.Tx, q string) (fullTextExpressions, error) {
+	result := fullTextExpressions{
+		phraseMatch: `"` + strings.ReplaceAll(q, `"`, `""`) + `"`,
+	}
+	// simple 扩展只在查询包含 ASCII 字母时生成拼音扩展，纯中文查询无需扫描拼音索引
+	for _, r := range q {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			result.usePinyin = true
+			break
+		}
+	}
+	var err error
+	if result.jiebaMatch, err = buildMatchExpression(ctx, tx, q, true); err != nil {
+		return result, err
+	}
+	if result.simpleMatch, err = buildMatchExpression(ctx, tx, q, false); err != nil {
+		return result, err
 	}
 	return result, nil
 }
@@ -328,19 +413,20 @@ func isFTSQueryError(err error) bool {
 	return false
 }
 
-// queryShotPage 根据是否存在全文条件选择普通倒序查询或 FTS5 分级查询
+// queryShotPage 根据是否存在全文条件选择普通倒序查询或按给定档位执行 FTS5 分级查询
 // ctx 用于取消查询
 // tx 是当前读事务
-// match 是 jieba_query 或 simple_query 生成的 FTS5 表达式，空字符串表示绕过全文索引
+// tiers 为 nil 表示绕过全文索引，非 nil 时只执行这些匹配档位的查询
 // tags 是必须同时命中的标签 ID
+// cursor 是上一页最后一条结果的排序字段，nil 表示第一页
 // fetchLimit 是 LIMIT 参数，调用方额外加一以判断 has_more
-// offset 是 OFFSET 参数
-func queryShotPage(ctx context.Context, tx *sql.Tx, match string, tags []int64, fetchLimit, offset int64) ([]shotRow, error) {
-	arguments := make([]any, 0, 2+len(tags)+1+2)
+func queryShotPage(ctx context.Context, tx *sql.Tx, tiers []fullTextTier, tags []int64, cursor *queryCursor, fetchLimit int64) ([]shotRow, error) {
+	arguments := make([]any, 0, 8+len(tags))
 	var query string
+	tagPlaceholders := ""
 	tagFilter := ""
 	if len(tags) > 0 {
-		tagPlaceholders := strings.TrimRight(strings.Repeat("?,", len(tags)), ",")
+		tagPlaceholders = strings.TrimRight(strings.Repeat("?,", len(tags)), ",")
 		tagFilter = ` AND s.id IN (
 			SELECT r.shot_id FROM anihonne_shots_tags_rel AS r
 			WHERE r.tag_id IN (` + tagPlaceholders + `)
@@ -348,9 +434,9 @@ func queryShotPage(ctx context.Context, tx *sql.Tx, match string, tags []int64, 
 			HAVING COUNT(*) = ?
 		)`
 	}
-	if match == "" {
+	if tiers == nil {
 		var builder strings.Builder
-		builder.WriteString(`SELECT s.id, s.image_id, s.image_path, s.image_url, s.subtitle, s.created_at
+		builder.WriteString(`SELECT s.id, s.image_id, s.image_path, s.image_url, s.subtitle, s.created_at, 0 AS priority, 0.0 AS score
 			FROM anihonne_shots AS s WHERE 1 = 1`)
 		if len(tags) > 0 {
 			builder.WriteString(tagFilter)
@@ -359,37 +445,90 @@ func queryShotPage(ctx context.Context, tx *sql.Tx, match string, tags []int64, 
 			}
 			arguments = append(arguments, len(tags))
 		}
-		builder.WriteString(` ORDER BY s.created_at DESC, s.id DESC LIMIT ? OFFSET ?`)
-		arguments = append(arguments, fetchLimit, offset)
+		if cursor != nil {
+			builder.WriteString(` AND (s.created_at < ? OR (s.created_at = ? AND s.id < ?))`)
+			arguments = append(arguments, cursor.CreatedAt, cursor.CreatedAt, cursor.ID)
+		}
+		builder.WriteString(` ORDER BY s.created_at DESC, s.id DESC LIMIT ?`)
+		arguments = append(arguments, fetchLimit)
 		query = builder.String()
 	} else {
+		if len(tiers) == 0 {
+			return []shotRow{}, nil
+		}
 		var builder strings.Builder
-		builder.WriteString(`WITH main_hits AS MATERIALIZED (
-				SELECT rowid AS shot_id, 0 AS priority,
-					bm25(anihonne_shots_fts, 5.0, 2.0, 2.0, 2.0, 1.0, 1.5, 2.0, 2.0) AS score
-				FROM anihonne_shots_fts
-				WHERE anihonne_shots_fts MATCH ?
-			), hits AS (
-				SELECT shot_id, priority, score FROM main_hits
-				UNION ALL
-				SELECT rowid, 1, bm25(anihonne_shots_pinyin_fts)
-				FROM anihonne_shots_pinyin_fts
-				WHERE anihonne_shots_pinyin_fts MATCH ?
-					AND rowid NOT IN (SELECT shot_id FROM main_hits)
-			)
-			SELECT s.id, s.image_id, s.image_path, s.image_url, s.subtitle, s.created_at
-			FROM hits AS h JOIN anihonne_shots AS s ON s.id = h.shot_id
-			WHERE 1 = 1`)
-		arguments = append(arguments, match, match)
+		// 先把标签交集物化为 tagged_shots，再在每个 FTS 档位中按 rowid 过滤
+		// 未命中标签的候选不会进入 UNION、分组去重和最终排序
 		if len(tags) > 0 {
-			builder.WriteString(tagFilter)
+			builder.WriteString(`WITH tagged_shots AS MATERIALIZED (
+				SELECT r.shot_id FROM anihonne_shots_tags_rel AS r
+				WHERE r.tag_id IN (` + tagPlaceholders + `)
+				GROUP BY r.shot_id
+				HAVING COUNT(*) = ?
+			), `)
 			for _, tagID := range tags {
 				arguments = append(arguments, tagID)
 			}
 			arguments = append(arguments, len(tags))
+		} else {
+			builder.WriteString(`WITH `)
 		}
-		builder.WriteString(` ORDER BY h.priority ASC, h.score ASC, s.created_at DESC, s.id DESC LIMIT ? OFFSET ?`)
-		arguments = append(arguments, fetchLimit, offset)
+		builder.WriteString(`hits AS MATERIALIZED (`)
+		for index, tier := range tiers {
+			if index > 0 {
+				builder.WriteString(` UNION ALL `)
+			}
+			if tier.pinyinIndex {
+				builder.WriteString(fmt.Sprintf(`SELECT rowid AS shot_id, %d AS priority, %s AS score
+					FROM anihonne_shots_pinyin_fts WHERE anihonne_shots_pinyin_fts MATCH ?`,
+					tier.priority, pinyinShotBM25))
+			} else {
+				builder.WriteString(fmt.Sprintf(`SELECT rowid AS shot_id, %d AS priority, %s AS score
+					FROM anihonne_shots_fts WHERE anihonne_shots_fts MATCH ?`,
+					tier.priority, mainShotBM25))
+			}
+			if len(tags) > 0 {
+				builder.WriteString(` AND rowid IN (SELECT shot_id FROM tagged_shots)`)
+			}
+			arguments = append(arguments, tier.expression)
+		}
+		builder.WriteString(`)`)
+		if len(tiers) == 1 {
+			// 单档 FTS5 MATCH 对同一截图只会返回一行，不存在跨档重复
+			// 直接排序取当前页，不用 ROW_NUMBER 窗口去重和 ranked_hits 中间结果
+			builder.WriteString(`
+				SELECT s.id, s.image_id, s.image_path, s.image_url, s.subtitle, s.created_at, h.priority, h.score
+				FROM hits AS h JOIN anihonne_shots AS s ON s.id = h.shot_id
+				WHERE 1 = 1`)
+		} else {
+			// 同一张截图可能命中多个档位，按 shot_id 分组后取最小的 priority，只保留优先级最高的命中
+			// SQLite 只有一个 MIN 聚合时，未参与聚合的 score 会取最小值所在行的值，也就是最高优先级档的分数
+			builder.WriteString(`,
+				ranked_hits AS MATERIALIZED (
+					SELECT shot_id, MIN(priority) AS priority, score
+					FROM hits
+					GROUP BY shot_id
+				)
+				SELECT s.id, s.image_id, s.image_path, s.image_url, s.subtitle, s.created_at, h.priority, h.score
+				FROM ranked_hits AS h JOIN anihonne_shots AS s ON s.id = h.shot_id
+				WHERE 1 = 1`)
+		}
+		if cursor != nil {
+			builder.WriteString(` AND (
+				h.priority > ?
+				OR (h.priority = ? AND h.score > ?)
+				OR (h.priority = ? AND h.score = ? AND s.created_at < ?)
+				OR (h.priority = ? AND h.score = ? AND s.created_at = ? AND s.id < ?)
+			)`)
+			arguments = append(arguments,
+				cursor.Priority,
+				cursor.Priority, cursor.Score,
+				cursor.Priority, cursor.Score, cursor.CreatedAt,
+				cursor.Priority, cursor.Score, cursor.CreatedAt, cursor.ID,
+			)
+		}
+		builder.WriteString(` ORDER BY h.priority ASC, h.score ASC, s.created_at DESC, s.id DESC LIMIT ?`)
+		arguments = append(arguments, fetchLimit)
 		query = builder.String()
 	}
 	rows, err := tx.QueryContext(ctx, query, arguments...)
@@ -400,7 +539,7 @@ func queryShotPage(ctx context.Context, tx *sql.Tx, match string, tags []int64, 
 	result := make([]shotRow, 0, fetchLimit)
 	for rows.Next() {
 		var row shotRow
-		if err := rows.Scan(&row.id, &row.imageID, &row.imagePath, &row.imageURL, &row.subtitle, &row.createdAt); err != nil {
+		if err := rows.Scan(&row.id, &row.imageID, &row.imagePath, &row.imageURL, &row.subtitle, &row.createdAt, &row.priority, &row.score); err != nil {
 			return nil, fmt.Errorf("读取截图列表: %w", err)
 		}
 		result = append(result, row)

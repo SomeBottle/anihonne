@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -50,7 +51,7 @@ func TestTagsOrderingAndPagination(t *testing.T) {
 	if got := strings.Join(tagLabels(data.Items), ","); got != "开心,微笑,疲惫" {
 		t.Fatalf("标签排序 = %s，期望 开心,微笑,疲惫", got)
 	}
-	if data.Pagination.Page != 1 || data.Pagination.HasMore {
+	if data.Pagination.HasMore || data.Pagination.Cursor != nil {
 		t.Fatalf("标签分页 = %+v", data.Pagination)
 	}
 	if data.Items[0].ID == 0 || data.Items[0].UsageCount != 10 || data.Items[0].Type != "emotions" {
@@ -65,15 +66,17 @@ func TestTagsOrderingAndPagination(t *testing.T) {
 
 	// 将页大小改成 2，验证每页多查一条得到的 has_more 和稳定排序
 	fixture.cfg.TagsPaginationLimit = 2
-	recorder = doJSONRequest(t, fixture.handler, http.MethodGet, "/v1/tags?t=emotions&t=actions&page=1", "", "192.0.2.10:1000")
+	recorder = doJSONRequest(t, fixture.handler, http.MethodGet, "/v1/tags?t=emotions&t=actions", "", "192.0.2.10:1000")
 	_, data = decodeTagsResponse(t, recorder)
 	if got := strings.Join(tagLabels(data.Items), ","); got != "开心,微笑" || !data.Pagination.HasMore {
 		t.Fatalf("页大小 2 的第 1 页 = %q, has_more=%v", got, data.Pagination.HasMore)
 	}
-	recorder = doJSONRequest(t, fixture.handler, http.MethodGet, "/v1/tags?t=emotions&t=actions&page=2", "", "192.0.2.10:1000")
+	cursor := requireNextTagCursor(t, data)
+	target := "/v1/tags?t=emotions&t=actions&cursor=" + url.QueryEscape(cursor)
+	recorder = doJSONRequest(t, fixture.handler, http.MethodGet, target, "", "192.0.2.10:1000")
 	_, data = decodeTagsResponse(t, recorder)
-	if got := strings.Join(tagLabels(data.Items), ","); got != "疲惫" || data.Pagination.HasMore {
-		t.Fatalf("页大小 2 的第 2 页 = %q, has_more=%v", got, data.Pagination.HasMore)
+	if got := strings.Join(tagLabels(data.Items), ","); got != "疲惫" || data.Pagination.HasMore || data.Pagination.Cursor != nil {
+		t.Fatalf("页大小 2 的第 2 页 = %q, pagination=%+v", got, data.Pagination)
 	}
 }
 
@@ -125,7 +128,46 @@ func TestTagsContainsMatchingPriority(t *testing.T) {
 	}
 }
 
-// TestTagsValidationAndMethods 验证 t、q、page 的参数校验和错误响应格式
+// TestTagsCursorPaginationWithMatchRank 验证带 q 时游标包含匹配等级并且跨页顺序与直接排序一致
+func TestTagsCursorPaginationWithMatchRank(t *testing.T) {
+	fixture := newSearchFixture(t, func(cfg *config) { cfg.TagsPaginationLimit = 2 })
+	insertTagForTest(t, fixture.writer, "emotions", "开心", 5)
+	insertTagForTest(t, fixture.writer, "emotions", "开心果", 9)
+	insertTagForTest(t, fixture.writer, "emotions", "开心快乐", 4)
+	insertTagForTest(t, fixture.writer, "emotions", "更开心", 30)
+	insertTagForTest(t, fixture.writer, "emotions", "不开心", 20)
+	insertTagForTest(t, fixture.writer, "actions", "开心", 100)
+
+	base := "/v1/tags?t=emotions&q=" + url.QueryEscape("开心")
+	target := base
+	gotLabels := []string{}
+	finished := false
+	for page := 1; page <= 5; page++ {
+		recorder := doJSONRequest(t, fixture.handler, http.MethodGet, target, "", "192.0.2.16:1000")
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("第 %d 页标签查询失败: %d %s", page, recorder.Code, recorder.Body.String())
+		}
+		_, data := decodeTagsResponse(t, recorder)
+		gotLabels = append(gotLabels, tagLabels(data.Items)...)
+		if !data.Pagination.HasMore {
+			if data.Pagination.Cursor != nil {
+				t.Fatalf("没有下一页时 cursor 应为 null: %+v", data.Pagination)
+			}
+			finished = true
+			break
+		}
+		target = base + "&cursor=" + url.QueryEscape(requireNextTagCursor(t, data))
+	}
+	if !finished {
+		t.Fatalf("游标翻页超过 5 页仍未结束，已得到 %v", gotLabels)
+	}
+	want := []string{"开心", "开心果", "开心快乐", "更开心", "不开心"}
+	if !slices.Equal(gotLabels, want) {
+		t.Fatalf("带 q 的游标分页顺序 = %v，期望 %v", gotLabels, want)
+	}
+}
+
+// TestTagsValidationAndMethods 验证 t、q、cursor 的参数校验和错误响应格式
 func TestTagsValidationAndMethods(t *testing.T) {
 	fixture := newSearchFixture(t, nil)
 	insertTagForTest(t, fixture.writer, "emotions", "开心", 1)
@@ -134,9 +176,8 @@ func TestTagsValidationAndMethods(t *testing.T) {
 		"/v1/tags?t=",
 		"/v1/tags?t=unknown",
 		"/v1/tags?t=emotions&q=" + url.QueryEscape(strings.Repeat("好", 21)),
-		"/v1/tags?t=emotions&page=0",
-		"/v1/tags?t=emotions&page=10001",
-		"/v1/tags?t=emotions&page=abc",
+		"/v1/tags?t=emotions&cursor=" + url.QueryEscape("not-a-cursor"),
+		"/v1/tags?t=emotions&cursor=e30",
 	}
 	for _, target := range invalidTargets {
 		recorder := doJSONRequest(t, fixture.handler, http.MethodGet, target, "", "192.0.2.12:1000")

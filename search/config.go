@@ -12,9 +12,6 @@ import (
 	"time"
 )
 
-// maxSearchPage 是 query 和 tags 两个接口允许的最大页码，避免超大 OFFSET 拖慢数据库
-const maxSearchPage = 200000
-
 // config 是 search HTTP 服务的运行参数
 type config struct {
 	// ListenAddr 是 HTTP 服务监听地址，如 :8080

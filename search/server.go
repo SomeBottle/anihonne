@@ -19,14 +19,6 @@ type apiResponse struct {
 	Data any `json:"data"`
 }
 
-// pagination 是两个分页接口共用的分页信息
-type pagination struct {
-	// Page 是当前页码
-	Page int `json:"page"`
-	// HasMore 表示后面是否还有下一页
-	HasMore bool `json:"has_more"`
-}
-
 // tag 是响应中返回的标签信息
 type tag struct {
 	// ID 是标签主键
@@ -37,6 +29,9 @@ type tag struct {
 	Label string `json:"label"`
 	// UsageCount 是该标签当前关联的截图数量
 	UsageCount int64 `json:"usage_count"`
+	// matchRank 是标签关键词搜索时的匹配等级：0 完全匹配，1 前缀匹配，2 包含匹配
+	// 它仅用于排序和生成下一页游标，不会序列化到响应中
+	matchRank int
 }
 
 // api 持有处理请求所需的数据库、配置和限频器
