@@ -25,14 +25,14 @@ ANIHONNE_SEARCH_IMAGE_BASE_URL=
     "filters": {
         "tags": [1, 2]
     },
-    "page": 2
+    "cursor": null
 }
 ```
 
 * `q` 可为空，为空的时候直接按 `filters` 筛选，如果没有 `filters` 就按创建时间倒序返回最新截图
 * `filters` 为可选字段。目前支持:  
     * `tags`: 标签列表，每一项是唯一的标签 ID。查询结果按标签取交集。
-* `page` 为可选字段，当前页码。如果不填默认 1
+* `cursor` 为可选字段，当前游标。如果不填默认 `null`
 
 查询成功响应:  
 
@@ -64,7 +64,7 @@ ANIHONNE_SEARCH_IMAGE_BASE_URL=
             }
         ],
         "pagination": {
-            "page": 2,
+            "cursor": "<opaque_cursor>",
             "has_more": false
         }
     }
@@ -73,6 +73,8 @@ ANIHONNE_SEARCH_IMAGE_BASE_URL=
 
 * `source_url` 目前为 animeshot 详情页 URL，可以通过拼接 `image_id` 得到
 * `image_url` 这里，如果没有配置 `ANIHONNE_SEARCH_IMAGE_BASE_URL`，那么就返回数据库中的 `image_url`；否则和数据库中的 `image_path` 拼接得到可访问地址
+
+* `cursor` 可以由排序字段**稳定序列化后再编码**（如 Base64）得到。
 
 > 响应状态码依托 HTTP 状态码即可，不需要专门设计 code 这种字段。  
 
@@ -86,7 +88,7 @@ ANIHONNE_SEARCH_IMAGE_BASE_URL=
 | --- | --- | --- | --- |
 | `t` | 标签类型 | 字符串，**支持多个**，如 `/v1/tags?t=emotions&t=actions` | 是 |
 | `q` | 标签搜索关键词（包含匹配） | 字符串 | 否 |
-| `page` | 当前页码 | 整数 | 否 |
+| `cursor` | 当前游标 | 字符串 | 否 |
 
 * `q` 为空时按使用频率降序排列
 * `q` 非空时先按匹配程度排序（比如前缀匹配的优先排在前面），再按使用频率降序排列
@@ -112,7 +114,7 @@ ANIHONNE_SEARCH_IMAGE_BASE_URL=
             }
         ],
         "pagination": {
-            "page": 1,
+            "cursor": "<opaque_cursor>",
             "has_more": false
         }
     }
@@ -138,7 +140,7 @@ ANIHONNE_SEARCH_IMAGE_BASE_URL=
 * `filter.tags` 最多 10 个标签 ID
 * `page` 为 >=1 的正整数
 
-同时需要自动对传入的标签 ID 去重，同时限制最大分页数（防止有超大 OFFSET 出现）。
+同时需要自动对传入的标签 ID 去重。
 
 (同时要防止注入攻击)
 
@@ -184,7 +186,7 @@ ANIHONNE_SEARCH_QUERY_RATE_LIMIT=60
 ### 4.1. 公共处理逻辑
 
 * 查询前应该进行**与 catalog 一致的字符串规范化**处理。
-* 两个接口均使用 `LIMIT` + `OFFSET` 实现分页，由于响应中需要提供 `has_more`，因此每次多查询一条记录（不需要 `COUNT(*)`）。
+* 两个接口均使用**游标**实现分页，由于响应中需要提供 `has_more`，因此每次多查询一条记录（不需要 `COUNT(*)`）。
 * **尽量用到 catalog 中现有设计的数据库索引**。
 * 整体查询实现上应当**充分考虑性能影响**。
 
@@ -200,46 +202,46 @@ ANIHONNE_SEARCH_QUERY_RATE_LIMIT=60
 
 #### 4.2.3. q 非空时的查询
 
-这里就需要利用 `simple` 扩展提供的 `simple_query()` or `jieba_query()` 函数来生成 FTS5 查询表达式了。
+这里就需要利用 `simple` 扩展提供的 `simple_query()`、`jieba_query()` 函数以及 FTS5 自带的短语查询语法生成不同匹配方式的查询表达式了。
 
 查询时同时利用**主索引表**与**补充的拼音索引表**，采用**分级排序**：  
 
-1. 主索引表命中的结果优先展示；
-2. 补充的拼音索引表中命中的结果作为补充；
-3. 同一级别的结果按照 BM25 相关度排序；
+| 匹配方式 | 索引表 | priority | 查询表达式 |
+| --- | --- | --- | --- |
+| 完整短语匹配 | 主索引表 | 0 | FTS5 Phrase Query |
+| Jieba 词组匹配 | 主索引表 | 1 | `jieba_query(q)` |
+| 单字宽松匹配 | 主索引表 | 2 | `simple_query(q)` |
+| 拼音匹配 | 拼音索引表 | 3 | `simple_query(q)` |
+
+排序及去重规则：
+
+1. 按照 `priority` 升序排列，保证高优先级的匹配结果优先展示；
+2. 同一张截图命中多个匹配级别时，仅保留最高优先级及该级别对应的 BM25 分数；
+3. 同一级别的结果按照 BM25 相关度排序（SQLite FTS5 的 BM25 分数越小，相关度越高）；
 4. 相关度相同时按创建时间以及 ID 倒序排列。
 
-示例查询语句（不一定要按照这个实现）：  
+查询前需要构造以下 MATCH 表达式：
+
+* `phrase_match`：将规范化后的 `q` 包裹在双引号中，并对内部双引号进行 FTS5 转义；
+* `jieba_match`：通过 `jieba_query(q)` 生成；
+* `simple_match`：通过 `simple_query(q)` 生成，同时用于单字宽松匹配和拼音匹配。
+
+可能的**优化点**：
+
+1. 纯中文查询跳过拼音匹配（只有查询里出现 ASCII 字母这种可能有拼音的情况时才查询拼音索引表）；
+2. **按需决定**是否执行低优先级档查询:
+    - 先查询 priority 0 （完整短语）
+    - 如果从 cursor 开始拿到了 limit + 1 条，直接返回，低优先级的先不用查
+    - 如果不足 limit + 1 条，启用 priority 1（jieba 查询）
+    - 如果不足 limit + 1 条，再启用 priority 2（单字宽松）
+    - 若仍不足，再启用 priority 3（拼音）
+
+> [!TIP]
+> 前端也可以进行优化，**查询结果可以直接缓存到本地**，这样前端重复查询实际上不用重复请求。
+
+示例查询语句（仅供示范，不一定要按照这个实现，尤其是我们后面有按页启用低优先级档查询的设计）：  
 
 ```sql
-WITH main_hits AS MATERIALIZED (
-    SELECT
-        rowid AS shot_id,
-        0 AS priority,
-        bm25(
-            anihonne_shots_fts,
-            5.0, 2.0, 2.0, 2.0,
-            1.0, 1.5, 2.0, 2.0
-        ) AS score -- 指定 subtitle, emotions, actions, tones 等字段的权重
-    FROM anihonne_shots_fts
-    WHERE anihonne_shots_fts MATCH :match
-),
-hits AS (
-    SELECT shot_id, priority, score
-    FROM main_hits
-
-    UNION ALL
-
-    SELECT
-        rowid AS shot_id,
-        1 AS priority,
-        bm25(anihonne_shots_pinyin_fts) AS score
-    FROM anihonne_shots_pinyin_fts
-    WHERE anihonne_shots_pinyin_fts MATCH :match
-        AND rowid NOT IN (
-            SELECT shot_id FROM main_hits
-        )
-)
 SELECT
     s.id,
     s.image_id,
@@ -247,19 +249,40 @@ SELECT
     s.image_url,
     s.subtitle,
     s.created_at
-FROM hits AS h
+FROM ranked_hits AS h
 JOIN anihonne_shots AS s ON s.id = h.shot_id
-WHERE 1 = 1
+WHERE h.rn = 1
     -- 如有需要，在这里加入标签筛选条件
+    AND (
+        :cursor_priority IS NULL
+        OR h.priority > :cursor_priority
+        OR (
+            h.priority = :cursor_priority
+            AND h.score > :cursor_score
+        )
+        OR (
+            h.priority = :cursor_priority
+            AND h.score = :cursor_score
+            AND s.created_at < :cursor_created_at
+        )
+        OR (
+            h.priority = :cursor_priority
+            AND h.score = :cursor_score
+            AND s.created_at = :cursor_created_at
+            AND s.id < :cursor_id
+        )
+    )
 ORDER BY
     h.priority ASC,
     h.score ASC,
     s.created_at DESC,
     s.id DESC
-LIMIT :fetch_limit OFFSET :offset;
+LIMIT :fetch_limit;
 ```
 
-初步的权重设计:  
+> 可以看到 BM25 字段权重重复写了好几次，这里**可以提取成一个公共的易维护项**。  
+
+初步的 BM25 字段权重设计：
 
 | 字段 | 权重 |
 | --- | --- |
@@ -271,6 +294,11 @@ LIMIT :fetch_limit OFFSET :offset;
 | `meaning` | 1.5 |
 | `intents` | 2.0 |
 | `search_queries` | 2.0 |
+
+* 拼音索引表只有 `subtitle` 字段，使用默认 BM25 权重即可
+
+> [!TIP]
+> 如果不同匹配方式生成了完全相同的 MATCH 表达式，则可以省略同一索引表中优先级较低的重复查询，以减少不必要的开销。
 
 #### 4.2.4. 获取截图关联的标签
 
@@ -309,11 +337,24 @@ SELECT id, type, label, usage_count
 FROM anihonne_tags
 WHERE type IN (:type1, :type2)
     AND usage_count > 0
+    AND (
+        :cursor_usage_count IS NULL
+        OR usage_count < :cursor_usage_count
+        OR (
+            usage_count = :cursor_usage_count
+            AND type > :cursor_type
+        )
+        OR (
+            usage_count = :cursor_usage_count
+            AND type = :cursor_type
+            AND label > :cursor_label
+        )
+    )
 ORDER BY
     usage_count DESC,
     type ASC,
     label ASC
-LIMIT :fetch_limit OFFSET :offset;
+LIMIT :fetch_limit;
 ```
 
 #### 4.3.2. q 非空时的查询
@@ -327,19 +368,45 @@ LIMIT :fetch_limit OFFSET :offset;
 同等匹配程度下按照标签使用频率降序排列。  
 
 ```sql
+WITH matched_tags AS MATERIALIZED (
+    SELECT
+        id,
+        type,
+        label,
+        usage_count,
+        CASE
+            WHEN label = :q THEN 0
+            WHEN instr(label, :q) = 1 THEN 1
+            ELSE 2
+        END AS match_rank
+    FROM anihonne_tags
+    WHERE type IN (:type1, :type2)
+        AND usage_count > 0
+        AND instr(label, :q) > 0
+)
 SELECT id, type, label, usage_count
-FROM anihonne_tags
-WHERE type IN (:type1, :type2)
-    AND usage_count > 0
-    AND instr(label, :q) > 0
+FROM matched_tags
+WHERE :cursor_match_rank IS NULL
+    OR match_rank > :cursor_match_rank
+    OR (
+        match_rank = :cursor_match_rank
+        AND usage_count < :cursor_usage_count
+    )
+    OR (
+        match_rank = :cursor_match_rank
+        AND usage_count = :cursor_usage_count
+        AND type > :cursor_type
+    )
+    OR (
+        match_rank = :cursor_match_rank
+        AND usage_count = :cursor_usage_count
+        AND type = :cursor_type
+        AND label > :cursor_label
+    )
 ORDER BY
-    CASE
-        WHEN label = :q THEN 0
-        WHEN instr(label, :q) = 1 THEN 1
-        ELSE 2
-    END,
+    match_rank ASC,
     usage_count DESC,
     type ASC,
     label ASC
-LIMIT :fetch_limit OFFSET :offset;
+LIMIT :fetch_limit;
 ```
