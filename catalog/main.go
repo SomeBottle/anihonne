@@ -1,4 +1,4 @@
-// catalog 包实现 AniHonne 的站点同步、legacy 数据导入、删除和索引优化命令行
+// catalog 包实现 AniHonne 的站点同步、legacy 数据导入、标注测试、删除和索引优化命令行
 package main
 
 import (
@@ -42,6 +42,8 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runDeleteCommand(ctx, args[1:], stdout, stderr)
 	case "optimize":
 		return runOptimizeCommand(ctx, args[1:], stderr)
+	case "annotate":
+		return runAnnotateCommand(ctx, args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "未知子命令: %s\n\n", command)
 		printCatalogUsage(stderr)
@@ -59,8 +61,9 @@ func printCatalogUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "  catalog import-legacy [参数]  导入下载脚本产生的本地数据")
 	fmt.Fprintln(writer, "  catalog delete [参数] IMAGE_ID [IMAGE_ID ...]")
 	fmt.Fprintln(writer, "  catalog optimize [参数]       优化 FTS5 全文索引")
+	fmt.Fprintln(writer, "  catalog annotate [参数] IMAGE_PATH  测试模型标注并输出结果")
 	fmt.Fprintln(writer)
-	fmt.Fprintln(writer, "每个子命令都支持 -h/--help 查看全部参数；环境变量 ANIHONNE_* 可提供默认值")
+	fmt.Fprintln(writer, "每个子命令都支持 -h/--help 查看全部参数，环境变量 ANIHONNE_* 可以覆盖默认配置")
 }
 
 // runSyncCommand 处理 catalog sync 子命令的参数解析和执行

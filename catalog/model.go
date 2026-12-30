@@ -35,11 +35,23 @@ type annotationDecision struct {
 	Raw string
 	// Normalized 是通过校验和规范化、可以直接入库的标注
 	Normalized normalizedAnnotation
+	// Usage 是模型响应返回的 token 用量，未返回时为 nil
+	Usage *modelUsage
+}
+
+// modelUsage 是模型服务在响应中报告的 token 用量
+type modelUsage struct {
+	// PromptTokens 是输入 prompt 消耗的 token 数
+	PromptTokens int `json:"prompt_tokens"`
+	// CompletionTokens 是模型输出消耗的 token 数
+	CompletionTokens int `json:"completion_tokens"`
+	// TotalTokens 是本次调用消耗的总 token 数
+	TotalTokens int `json:"total_tokens"`
 }
 
 // modelClient 封装 OpenAI 兼容的多模态 Chat Completions 调用
 type modelClient struct {
-	// db 用于读取提示词需要携带的已有标签
+	// db 用于读取提示词需要携带的已有标签，没有数据库时为 nil
 	db *sql.DB
 	// endpoint 是完整的 Chat Completions 地址
 	endpoint string
@@ -63,7 +75,7 @@ type modelClient struct {
 
 // newModelClient 根据 catalog 配置创建模型客户端，同时在构造阶段校验 JSON 扩展参数
 // cfg 是已经通过基础校验的完整配置
-// db 用于在每次标注前读取使用频率最高的已有标签
+// db 用于在每次标注前读取使用频率最高的已有标签，可为 nil
 func newModelClient(cfg *config, db *sql.DB) (*modelClient, error) {
 	headers, err := parseHeaders(cfg.Model.HeadersJSON)
 	if err != nil {
@@ -254,6 +266,9 @@ func (m *modelClient) topTags(ctx context.Context, kind string, limit int) ([]st
 	if limit <= 0 {
 		return nil, nil
 	}
+	if m.db == nil {
+		return nil, nil
+	}
 	rows, err := m.db.QueryContext(ctx, `SELECT label
 		FROM anihonne_tags
 		WHERE type = ? AND usage_count > 0
@@ -296,6 +311,8 @@ type modelResponse struct {
 		// Message 是错误描述
 		Message string `json:"message"`
 	} `json:"error"`
+	// Usage 是服务端返回的 token 用量
+	Usage *modelUsage `json:"usage"`
 }
 
 // parseModelResponse 从 Chat Completions 响应中提取标注并校验格式
@@ -313,17 +330,17 @@ func parseModelResponse(payload []byte) (annotationDecision, error) {
 	}
 	choice := response.Choices[0]
 	if choice.FinishReason == "content_filter" {
-		return annotationDecision{Rejected: true}, nil
+		return annotationDecision{Rejected: true, Usage: response.Usage}, nil
 	}
 	contentText, contentJSON, err := extractMessageContent(choice.Message.Content)
 	if err != nil {
 		return annotationDecision{}, err
 	}
 	if strings.TrimSpace(contentText) == "" && strings.TrimSpace(choice.Message.Refusal) != "" {
-		return annotationDecision{Rejected: true}, nil
+		return annotationDecision{Rejected: true, Usage: response.Usage}, nil
 	}
 	if strings.EqualFold(strings.TrimSpace(contentText), "REJECTED") && contentJSON == nil {
-		return annotationDecision{Rejected: true}, nil
+		return annotationDecision{Rejected: true, Usage: response.Usage}, nil
 	}
 	if contentJSON == nil {
 		contentJSON = []byte(strings.TrimSpace(contentText))
@@ -352,6 +369,7 @@ func parseModelResponse(payload []byte) (annotationDecision, error) {
 		Annotation: parsed,
 		Raw:        string(trimmed),
 		Normalized: normalized,
+		Usage:      response.Usage,
 	}, nil
 }
 

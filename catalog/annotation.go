@@ -28,19 +28,19 @@ type annotation struct {
 // normalizedAnnotation 保存按入库规则处理后的标注字段
 type normalizedAnnotation struct {
 	// Emotions 是去重、去空并校验过的情绪标签
-	Emotions []string
+	Emotions []string `json:"emotions"`
 	// Actions 是去重、去空并校验过的动作标签
-	Actions []string
+	Actions []string `json:"actions"`
 	// Tones 是去重、去空并校验过的语气标签
-	Tones []string
+	Tones []string `json:"tones"`
 	// Objects 是去重、去空并校验过的物体标签
-	Objects []string
+	Objects []string `json:"objects"`
 	// Meaning 是规范化后的整体含义
-	Meaning string
+	Meaning string `json:"meaning"`
 	// Intents 是去重、去空并校验过的使用意图
-	Intents []string
+	Intents []string `json:"intents"`
 	// SearchQueries 是去重、去空后的自然搜索语句
-	SearchQueries []string
+	SearchQueries []string `json:"search_queries"`
 }
 
 // normalizeAnnotation 校验模型输出是否遵守提示词约束，并生成可入库的规范化标注
