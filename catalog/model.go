@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "embed"
@@ -69,6 +71,16 @@ type modelClient struct {
 	maxRetries int
 	// promptMaxTags 是提示词中每类已有标签最多携带的数量
 	promptMaxTags int
+	// requestDelayMin 是相邻模型请求开始时间之间随机等待时间的下限
+	requestDelayMin time.Duration
+	// requestDelayMax 是相邻模型请求开始时间之间随机等待时间的上限
+	requestDelayMax time.Duration
+	// requestMu 保护请求开始时间预约和随机数生成器
+	requestMu sync.Mutex
+	// lastRequestAt 是最近一次预约的模型请求开始时间
+	lastRequestAt time.Time
+	// requestRNG 为模型请求间隔生成随机抖动
+	requestRNG *rand.Rand
 	// httpClient 是实际发送请求的客户端
 	httpClient *http.Client
 }
@@ -99,14 +111,17 @@ func newModelClient(cfg *config, db *sql.DB) (*modelClient, error) {
 		header.Set(key, value)
 	}
 	client := &modelClient{
-		db:            db,
-		endpoint:      endpoint,
-		modelID:       cfg.Model.ModelID,
-		headers:       header,
-		extraBody:     extra,
-		maxRetries:    cfg.Model.MaxRetries,
-		promptMaxTags: cfg.Model.PromptMaxTagsPerType,
-		httpClient:    &http.Client{Timeout: cfg.modelTimeout()},
+		db:              db,
+		endpoint:        endpoint,
+		modelID:         cfg.Model.ModelID,
+		headers:         header,
+		extraBody:       extra,
+		maxRetries:      cfg.Model.MaxRetries,
+		promptMaxTags:   cfg.Model.PromptMaxTagsPerType,
+		requestDelayMin: time.Duration(cfg.Model.RequestDelayMin * float64(time.Second)),
+		requestDelayMax: time.Duration(cfg.Model.RequestDelayMax * float64(time.Second)),
+		requestRNG:      rand.New(rand.NewSource(time.Now().UnixNano())),
+		httpClient:      &http.Client{Timeout: cfg.modelTimeout()},
 	}
 	if cfg.Model.Temperature.set {
 		value := cfg.Model.Temperature.value
@@ -117,6 +132,43 @@ func newModelClient(cfg *config, db *sql.DB) (*modelClient, error) {
 		client.maxOutputTokens = &value
 	}
 	return client, nil
+}
+
+// waitRequestInterval 按配置随机等待到下一个允许的模型请求开始时间，并预约该时间
+// ctx 用于在等待间隔期间响应取消信号
+func (m *modelClient) waitRequestInterval(ctx context.Context) error {
+	if m.requestDelayMax <= 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.requestMu.Lock()
+	delay := m.requestDelayMin
+	if m.requestDelayMax > m.requestDelayMin {
+		delay += time.Duration(m.requestRNG.Int63n(int64(m.requestDelayMax-m.requestDelayMin) + 1))
+	}
+	scheduled := time.Now()
+	if !m.lastRequestAt.IsZero() {
+		if next := m.lastRequestAt.Add(delay); next.After(scheduled) {
+			scheduled = next
+		}
+	}
+	m.lastRequestAt = scheduled
+	m.requestMu.Unlock()
+
+	wait := time.Until(scheduled)
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // annotate 调用模型标注一张预处理后的 JPEG 图像，可重试错误会按配置退避重试
@@ -201,6 +253,9 @@ func (m *modelClient) annotateOnce(ctx context.Context, imageJPEG []byte, subtit
 		for _, value := range values {
 			req.Header.Add(key, value)
 		}
+	}
+	if err := m.waitRequestInterval(ctx); err != nil {
+		return annotationDecision{}, 0, false, fmt.Errorf("等待模型请求间隔: %w", err)
 	}
 	resp, err := m.httpClient.Do(req)
 	if err != nil {

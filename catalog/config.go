@@ -97,6 +97,10 @@ type modelOptions struct {
 	MaxRetries int
 	// Concurrency 是同时调用模型处理图像的最大数量
 	Concurrency int
+	// RequestDelayMin 是相邻模型请求之间随机等待时间的下限，单位为秒
+	RequestDelayMin float64
+	// RequestDelayMax 是相邻模型请求之间随机等待时间的上限，单位为秒，与下限同为 0 时不等待
+	RequestDelayMax float64
 	// ImageShortSide 是送入模型前把图像短边缩放到的像素上限
 	ImageShortSide int
 	// ImageQuality 是送入模型前重新编码 JPEG 的质量
@@ -134,6 +138,8 @@ func newConfigFromEnv() (*config, error) {
 			TimeoutSeconds:       120,
 			MaxRetries:           3,
 			Concurrency:          2,
+			RequestDelayMin:      1,
+			RequestDelayMax:      3,
 			ImageShortSide:       480,
 			ImageQuality:         85,
 			PromptMaxTagsPerType: 120,
@@ -168,6 +174,21 @@ func newConfigFromEnv() (*config, error) {
 	for _, item := range envInts {
 		if value := os.Getenv(item.name); value != "" {
 			*item.target, err = strconv.Atoi(strings.TrimSpace(value))
+			if err != nil {
+				return nil, fmt.Errorf("解析 %s: %w", item.name, err)
+			}
+		}
+	}
+	envFloats := []struct {
+		name   string
+		target *float64
+	}{
+		{"ANIHONNE_MODEL_REQUEST_DELAY_MIN", &cfg.Model.RequestDelayMin},
+		{"ANIHONNE_MODEL_REQUEST_DELAY_MAX", &cfg.Model.RequestDelayMax},
+	}
+	for _, item := range envFloats {
+		if value := os.Getenv(item.name); value != "" {
+			*item.target, err = strconv.ParseFloat(strings.TrimSpace(value), 64)
 			if err != nil {
 				return nil, fmt.Errorf("解析 %s: %w", item.name, err)
 			}
@@ -221,6 +242,8 @@ func registerConfigFlags(fs *flag.FlagSet, cfg *config) {
 	fs.IntVar(&cfg.Model.TimeoutSeconds, "model-timeout", cfg.Model.TimeoutSeconds, "单次模型请求超时秒数（环境变量 ANIHONNE_MODEL_TIMEOUT）")
 	fs.IntVar(&cfg.Model.MaxRetries, "model-max-retries", cfg.Model.MaxRetries, "模型请求失败后的最大重试次数（环境变量 ANIHONNE_MODEL_MAX_RETRIES）")
 	fs.IntVar(&cfg.Model.Concurrency, "model-concurrency", cfg.Model.Concurrency, "同时处理图像的并发数（环境变量 ANIHONNE_MODEL_CONCURRENCY）")
+	fs.Float64Var(&cfg.Model.RequestDelayMin, "model-request-delay-min", cfg.Model.RequestDelayMin, "模型请求之间随机等待时间的下限，单位为秒（环境变量 ANIHONNE_MODEL_REQUEST_DELAY_MIN）")
+	fs.Float64Var(&cfg.Model.RequestDelayMax, "model-request-delay-max", cfg.Model.RequestDelayMax, "模型请求之间随机等待时间的上限，单位为秒（环境变量 ANIHONNE_MODEL_REQUEST_DELAY_MAX）")
 	fs.IntVar(&cfg.Model.ImageShortSide, "model-image-short-side-px", cfg.Model.ImageShortSide, "送入模型前图像短边的像素上限（环境变量 ANIHONNE_MODEL_IMAGE_SHORT_SIDE_PX）")
 	fs.IntVar(&cfg.Model.ImageQuality, "model-image-quality", cfg.Model.ImageQuality, "送入模型前 JPEG 压缩质量（环境变量 ANIHONNE_MODEL_IMAGE_QUALITY）")
 	fs.IntVar(&cfg.Model.PromptMaxTagsPerType, "model-prompt-max-tags-per-type", cfg.Model.PromptMaxTagsPerType, "提示词每类最多携带的已有标签数（环境变量 ANIHONNE_MODEL_PROMPT_MAX_TAGS_PER_TYPE）")
@@ -296,6 +319,12 @@ func (c *config) validateModel() error {
 	}
 	if c.Model.Concurrency < 1 {
 		return errors.New("model-concurrency 必须大于 0")
+	}
+	if math.IsNaN(c.Model.RequestDelayMin) || math.IsNaN(c.Model.RequestDelayMax) ||
+		math.IsInf(c.Model.RequestDelayMin, 0) || math.IsInf(c.Model.RequestDelayMax, 0) ||
+		c.Model.RequestDelayMin < 0 || c.Model.RequestDelayMax < 0 ||
+		c.Model.RequestDelayMin > c.Model.RequestDelayMax {
+		return errors.New("model-request-delay-min 和 model-request-delay-max 必须满足 0 <= min <= max")
 	}
 	if c.Model.ImageShortSide < 1 {
 		return errors.New("model-image-short-side-px 必须大于 0")

@@ -242,3 +242,32 @@ func TestModelAnnotateRetriesInvalidOutput(t *testing.T) {
 		t.Fatalf("首次请求加一次重试应为 2 次，实际 %d", calls.Load())
 	}
 }
+
+// TestModelRequestDelaySpacing 验证连续两次模型请求之间会按配置等待随机间隔
+func TestModelRequestDelaySpacing(t *testing.T) {
+	db := openModelTestDB(t)
+	arrivals := make(chan time.Time, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrivals <- time.Now()
+		writeModelAnswer(w, validAnnotation)
+	}))
+	defer server.Close()
+	cfg := newTestCatalogConfig(t, server.URL)
+	cfg.Model.RequestDelayMin = 0.05
+	cfg.Model.RequestDelayMax = 0.05
+	client, err := newModelClient(cfg, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.annotate(context.Background(), []byte("fake"), "字幕"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.annotate(context.Background(), []byte("fake"), "字幕"); err != nil {
+		t.Fatal(err)
+	}
+	first := <-arrivals
+	second := <-arrivals
+	if gap := second.Sub(first); gap < 35*time.Millisecond {
+		t.Fatalf("相邻模型请求间隔 = %s，未应用约 50ms 的配置延迟", gap)
+	}
+}

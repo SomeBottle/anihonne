@@ -29,7 +29,7 @@ catalog 与 search 共用以下环境变量:
 | --- | --- | --- |
 | `ANIHONNE_DATA_DIR` | `./data` | 数据目录。保存数据库目录、本地图像以及 legacy 元数据 |
 | `ANIHONNE_DATA_DB_FILE` | `$ANIHONNE_DATA_DIR/db/anihonne.db` | SQLite 数据库文件路径 |
-| `ANIHONNE_SIMPLE_EXTENSION` | 使用内嵌扩展 | 自定义 simple 动态库路径；程序内嵌 Windows/Linux amd64 版本，其他平台需要指定 |
+| `ANIHONNE_SIMPLE_EXTENSION` | 使用内嵌扩展 | 自定义 simple 动态库路径。程序内嵌 Windows/Linux amd64 版本，其他平台需要指定 |
 
 ### catalog
 
@@ -64,6 +64,8 @@ catalog 与 search 共用以下环境变量:
 | `ANIHONNE_MODEL_TIMEOUT` | `120` | 单次模型 HTTP 请求超时时间，单位为秒 |
 | `ANIHONNE_MODEL_MAX_RETRIES` | `3` | 请求失败后的最大重试次数 |
 | `ANIHONNE_MODEL_CONCURRENCY` | `2` | 同时调用模型处理图像的最大并发数 |
+| `ANIHONNE_MODEL_REQUEST_DELAY_MIN` | `1` | 相邻模型请求之间随机等待时间的下限，单位为秒 |
+| `ANIHONNE_MODEL_REQUEST_DELAY_MAX` | `3` | 相邻模型请求之间随机等待时间的上限，单位为秒，最大和最小值都为 `0` 时不等待 |
 | `ANIHONNE_MODEL_IMAGE_SHORT_SIDE_PX` | `480` | 送入模型前图像短边的像素上限，不会放大小图 |
 | `ANIHONNE_MODEL_IMAGE_QUALITY` | `85` | 送入模型前 JPEG 压缩质量，范围为 `1` 到 `100` |
 | `ANIHONNE_MODEL_PROMPT_MAX_TAGS_PER_TYPE` | `120` | 提示词中每种类型最多携带的已有标签数（emotions、actions、tones） |
@@ -88,6 +90,6 @@ export ANIHONNE_MODEL_EXTRA_BODY='{"reasoning_effort":"high"}'
 | `ANIHONNE_SEARCH_TAGS_PAGINATION_LIMIT` | `100` | `GET /v1/tags` 每页返回的标签数量 |
 | `ANIHONNE_SEARCH_IMAGE_BASE_URL` | 未设置 | 对外可访问的图像 URL BaseURL。设置后使用 `BaseURL + / + image_path`，为空时会直接使用数据库中的 `image_url` |
 | `ANIHONNE_SEARCH_QUERY_WINDOW_SIZE` | `60` | 请求限频滑动窗口长度，单位为秒 |
-| `ANIHONNE_SEARCH_QUERY_RATE_LIMIT` | `60` | 每个 IP 在窗口内允许的最大请求数；`/v1/query` 与 `/v1/tags` 共享窗口 |
+| `ANIHONNE_SEARCH_QUERY_RATE_LIMIT` | `60` | 每个 IP 在窗口内允许的最大请求数。`/v1/query` 与 `/v1/tags` 共享这个窗口 |
 
 search 同样使用 `ANIHONNE_DATA_DIR` 和 `ANIHONNE_DATA_DB_FILE` 定位数据库。

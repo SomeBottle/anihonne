@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"io"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,7 +45,8 @@ func TestRegisterFlagsCoverAllOverrides(t *testing.T) {
 		Model: modelOptions{
 			BaseURL: "https://env.example/v1", ModelID: "env-model", APIKey: "env-key",
 			HeadersJSON: "{}", ExtraBodyJSON: "{}", TimeoutSeconds: 120, MaxRetries: 3,
-			Concurrency: 2, ImageShortSide: 480, ImageQuality: 85, PromptMaxTagsPerType: 120,
+			Concurrency: 2, RequestDelayMin: 0.3, RequestDelayMax: 0.4,
+			ImageShortSide: 480, ImageQuality: 85, PromptMaxTagsPerType: 120,
 		},
 	}
 	options := defaultSyncOptions()
@@ -61,7 +63,9 @@ func TestRegisterFlagsCoverAllOverrides(t *testing.T) {
 		"--model-base-url", "https://flag.example/v1", "--model-id", "flag-model", "--model-api-key", "flag-key",
 		"--model-headers", `{"X-A":"b"}`, "--model-extra-body", `{"top_p":0.8}`,
 		"--model-temperature", "0.7", "--model-max-output-tokens", "77", "--model-timeout", "30",
-		"--model-max-retries", "4", "--model-concurrency", "3", "--model-image-short-side-px", "256",
+		"--model-max-retries", "4", "--model-concurrency", "3",
+		"--model-request-delay-min", "0.5", "--model-request-delay-max", "1.5",
+		"--model-image-short-side-px", "256",
 		"--model-image-quality", "60", "--model-prompt-max-tags-per-type", "9",
 		"--url", "https://site.example/", "--start-page", "2", "--max-pages", "3",
 		"--delay-min", "0.1", "--delay-max", "0.2", "--full",
@@ -80,6 +84,7 @@ func TestRegisterFlagsCoverAllOverrides(t *testing.T) {
 		cfg.Model.ExtraBodyJSON != `{"top_p":0.8}` || cfg.Model.Temperature.value != 0.7 ||
 		!cfg.Model.Temperature.set || cfg.Model.MaxOutputTokens.value != 77 || !cfg.Model.MaxOutputTokens.set ||
 		cfg.Model.TimeoutSeconds != 30 || cfg.Model.MaxRetries != 4 || cfg.Model.Concurrency != 3 ||
+		cfg.Model.RequestDelayMin != 0.5 || cfg.Model.RequestDelayMax != 1.5 ||
 		cfg.Model.ImageShortSide != 256 || cfg.Model.ImageQuality != 60 || cfg.Model.PromptMaxTagsPerType != 9 {
 		t.Fatalf("模型命令行参数覆盖不完整: %+v", cfg.Model)
 	}
@@ -133,6 +138,8 @@ func TestConfigFromEnvDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("ANIHONNE_MODEL_TIMEOUT", "9")
 	t.Setenv("ANIHONNE_MODEL_MAX_RETRIES", "0")
 	t.Setenv("ANIHONNE_MODEL_CONCURRENCY", "4")
+	t.Setenv("ANIHONNE_MODEL_REQUEST_DELAY_MIN", "0.25")
+	t.Setenv("ANIHONNE_MODEL_REQUEST_DELAY_MAX", "0.75")
 	t.Setenv("ANIHONNE_MODEL_IMAGE_SHORT_SIDE_PX", "320")
 	t.Setenv("ANIHONNE_MODEL_IMAGE_QUALITY", "70")
 	t.Setenv("ANIHONNE_MODEL_PROMPT_MAX_TAGS_PER_TYPE", "30")
@@ -151,6 +158,7 @@ func TestConfigFromEnvDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("可选模型参数未正确解析: %+v", cfg.Model)
 	}
 	if cfg.Model.TimeoutSeconds != 9 || cfg.Model.MaxRetries != 0 || cfg.Model.Concurrency != 4 ||
+		cfg.Model.RequestDelayMin != 0.25 || cfg.Model.RequestDelayMax != 0.75 ||
 		cfg.Model.ImageShortSide != 320 || cfg.Model.ImageQuality != 70 || cfg.Model.PromptMaxTagsPerType != 30 {
 		t.Fatalf("模型配置 = %+v", cfg.Model)
 	}
@@ -159,6 +167,19 @@ func TestConfigFromEnvDefaultsAndOverrides(t *testing.T) {
 	}
 	if err := cfg.validateModel(); err != nil {
 		t.Fatalf("validateModel: %v", err)
+	}
+}
+
+// TestModelRequestDelayDefaults 验证未设置延迟环境变量时使用 1 到 3 秒的默认范围
+func TestModelRequestDelayDefaults(t *testing.T) {
+	t.Setenv("ANIHONNE_MODEL_REQUEST_DELAY_MIN", "")
+	t.Setenv("ANIHONNE_MODEL_REQUEST_DELAY_MAX", "")
+	cfg, err := newConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Model.RequestDelayMin != 1 || cfg.Model.RequestDelayMax != 3 {
+		t.Fatalf("模型请求延迟默认值不正确: min=%v max=%v", cfg.Model.RequestDelayMin, cfg.Model.RequestDelayMax)
 	}
 }
 
@@ -183,6 +204,10 @@ func TestConfigModelValidation(t *testing.T) {
 		func(c *config) { c.Model.TimeoutSeconds = 0 },
 		func(c *config) { c.Model.MaxRetries = -1 },
 		func(c *config) { c.Model.Concurrency = 0 },
+		func(c *config) { c.Model.RequestDelayMin = -0.1 },
+		func(c *config) { c.Model.RequestDelayMin = 0.5; c.Model.RequestDelayMax = 0.1 },
+		func(c *config) { c.Model.RequestDelayMin = math.NaN() },
+		func(c *config) { c.Model.RequestDelayMax = math.Inf(1) },
 		func(c *config) { c.Model.ImageShortSide = 0 },
 		func(c *config) { c.Model.ImageQuality = 101 },
 		func(c *config) { c.Model.PromptMaxTagsPerType = -1 },
