@@ -74,6 +74,7 @@ func JoinList(items []string) string {
 }
 
 // NormalizeTag 规范化并校验一个标签，返回规范化标签及是否合法
+// 标签允许汉字、拉丁字母和数字混排，词之间只能使用单个半角空格
 // raw 是由模型给出、尚未处理的单个标签
 func NormalizeTag(raw string) (string, bool) {
 	label := NormalizeText(raw)
@@ -84,28 +85,12 @@ func NormalizeTag(raw string) (string, bool) {
 	if length < 1 || length > 20 {
 		return "", false
 	}
-	allHan := true
-	for _, r := range label {
-		if !unicode.Is(unicode.Han, r) {
-			allHan = false
-			break
-		}
-	}
-	if allHan {
-		return label, true
-	}
-	// 中文标签不允许夹杂英文或符号；英文标签只允许用单个半角空格分词
-	for _, r := range label {
-		if unicode.Is(unicode.Han, r) {
-			return "", false
-		}
-	}
 	for _, word := range strings.Split(label, " ") {
 		if word == "" {
 			return "", false
 		}
 		for _, r := range word {
-			if unicode.Is(unicode.Latin, r) || unicode.IsDigit(r) {
+			if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Latin, r) || unicode.IsDigit(r) {
 				continue
 			}
 			return "", false

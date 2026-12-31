@@ -46,7 +46,7 @@ func TestNormalizeList(t *testing.T) {
 	}
 }
 
-// TestNormalizeTag 验证中文纯汉字与英文单词空格规则，以及非法混排的拒绝
+// TestNormalizeTag 验证中文、英文和中英混排标签的规范化以及空格和标点限制
 func TestNormalizeTag(t *testing.T) {
 	t.Parallel()
 	valid := map[string]string{
@@ -55,6 +55,10 @@ func TestNormalizeTag(t *testing.T) {
 		"AI":         "ai",
 		"3D":         "3d",
 		"中二":         "中二",
+		"DVD碟盒":      "dvd碟盒",
+		"开心 happy":   "开心 happy",
+		"3D眼镜":       "3d眼镜",
+		"DVD 碟盒":     "dvd 碟盒",
 	}
 	for input, want := range valid {
 		got, ok := NormalizeTag(input)
@@ -62,7 +66,7 @@ func TestNormalizeTag(t *testing.T) {
 			t.Errorf("NormalizeTag(%q) = %q, %v，期望 %q, true", input, got, ok, want)
 		}
 	}
-	invalid := []string{"", "  ", "happy开心", "Happy  Face", "a-b", "开心！", "emoji😂", strings.Repeat("长", 21)}
+	invalid := []string{"", "  ", "Happy  Face", "a-b", "开心！", "emoji😂", "开心，happy", "开心\thappy", strings.Repeat("长", 21)}
 	for _, input := range invalid {
 		if got, ok := NormalizeTag(input); ok {
 			t.Errorf("NormalizeTag(%q) = %q，期望被拒绝", input, got)

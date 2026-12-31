@@ -48,12 +48,13 @@ func chatResponse(t *testing.T, content any, finishReason string) []byte {
 
 // TestParseModelResponse 覆盖字符串、内容数组、直接对象、拒绝、错误响应与约束校验
 func TestParseModelResponse(t *testing.T) {
-	withDuplicates := `{"emotions":["開心","开心"],"actions":[],"tones":[],"objects":[],"meaning":"开心","intents":[],"search_queries":[]}`
+	withDuplicates := `{"emotions":["開心","开心"],"actions":[],"tones":[],"objects":["DVD碟盒"],"meaning":"开心","intents":[],"search_queries":[]}`
 	decision, err := parseModelResponse(chatResponse(t, withDuplicates, "stop"))
 	if err != nil {
 		t.Fatalf("合法响应解析失败: %v", err)
 	}
-	if decision.Rejected || decision.Raw != withDuplicates || len(decision.Normalized.Emotions) != 1 || decision.Normalized.Emotions[0] != "开心" {
+	if decision.Rejected || decision.Raw != withDuplicates || len(decision.Normalized.Emotions) != 1 || decision.Normalized.Emotions[0] != "开心" ||
+		len(decision.Normalized.Objects) != 1 || decision.Normalized.Objects[0] != "dvd碟盒" {
 		t.Fatalf("合法响应结果不正确: %+v", decision)
 	}
 	partsDecision, err := parseModelResponse(chatResponse(t, []any{
@@ -87,7 +88,7 @@ func TestParseModelResponse(t *testing.T) {
 		"空内容":           chatResponse(t, "   ", "stop"),
 		"Markdown 包裹":   chatResponse(t, "```json\n"+validAnnotation+"\n```", "stop"),
 		"JSON 后多余文本":    chatResponse(t, validAnnotation+" trailing", "stop"),
-		"标签格式混合":        chatResponse(t, `{"emotions":["开心 happy"],"actions":[],"tones":[],"objects":[],"meaning":"","intents":[],"search_queries":[]}`, "stop"),
+		"标签含标点":         chatResponse(t, `{"emotions":["开心 happy!"],"actions":[],"tones":[],"objects":[],"meaning":"","intents":[],"search_queries":[]}`, "stop"),
 		"标签超过 6 项":      chatResponse(t, `{"emotions":["一","二","三","四","五","六","七"],"actions":[],"tones":[],"objects":[],"meaning":"","intents":[],"search_queries":[]}`, "stop"),
 		"meaning 超过 50": chatResponse(t, `{"emotions":[],"actions":[],"tones":[],"objects":[],"meaning":"`+strings.Repeat("字", 51)+`","intents":[],"search_queries":[]}`, "stop"),
 		"搜索语句超过 5 条":    chatResponse(t, `{"emotions":[],"actions":[],"tones":[],"objects":[],"meaning":"","intents":[],"search_queries":["1","2","3","4","5","6"]}`, "stop"),
@@ -223,7 +224,7 @@ func TestModelAnnotateContentPolicyReject(t *testing.T) {
 func TestModelAnnotateRetriesInvalidOutput(t *testing.T) {
 	db := openModelTestDB(t)
 	var calls atomic.Int64
-	invalid := `{"emotions":["开心 happy"],"actions":[],"tones":[],"objects":[],"meaning":"","intents":[],"search_queries":[]}`
+	invalid := `{"emotions":["开心 happy!"],"actions":[],"tones":[],"objects":[],"meaning":"","intents":[],"search_queries":[]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		writeModelAnswer(w, invalid)
