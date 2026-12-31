@@ -150,6 +150,13 @@ func runSync(ctx context.Context, cfg *config, options syncOptions) error {
 	if err != nil {
 		return fmt.Errorf("解析站点 URL: %w", err)
 	}
+	startedAt := time.Now()
+	mode := "增量"
+	if options.Full {
+		mode = "全量"
+	}
+	log.Printf("开始同步：站点 %s，模式 %s，起始页 %d，最大页数 %d，模型并发 %d",
+		base.String(), mode, options.StartPage, options.MaxPages, cfg.Model.Concurrency)
 	db, err := database.OpenCatalog(ctx, cfg.DBFile)
 	if err != nil {
 		return err
@@ -182,8 +189,9 @@ func runSync(ctx context.Context, cfg *config, options syncOptions) error {
 	}
 	stats := &syncStats{}
 	if err := crawlAndIndex(ctx, processor, site, base, cfg, options, checkpoint, stats); err != nil {
-		log.Printf("同步未完成：新入库 %d，跳过已有 %d，模型拒绝 %d，原图缺失 %d",
-			stats.indexed.Load(), stats.skipped.Load(), stats.rejected.Load(), stats.missing.Load())
+		log.Printf("同步未完成：新入库 %d，跳过已有 %d，模型拒绝 %d，原图缺失 %d，耗时 %s",
+			stats.indexed.Load(), stats.skipped.Load(), stats.rejected.Load(), stats.missing.Load(),
+			time.Since(startedAt).Round(time.Millisecond))
 		return err
 	}
 	if checkpoint != nil {
@@ -191,8 +199,9 @@ func runSync(ctx context.Context, cfg *config, options syncOptions) error {
 			return err
 		}
 	}
-	log.Printf("同步完成：新入库 %d，跳过已有 %d，模型拒绝 %d，原图缺失 %d",
-		stats.indexed.Load(), stats.skipped.Load(), stats.rejected.Load(), stats.missing.Load())
+	log.Printf("同步完成：新入库 %d，跳过已有 %d，模型拒绝 %d，原图缺失 %d，耗时 %s",
+		stats.indexed.Load(), stats.skipped.Load(), stats.rejected.Load(), stats.missing.Load(),
+		time.Since(startedAt).Round(time.Millisecond))
 	return nil
 }
 
@@ -208,7 +217,12 @@ func runSync(ctx context.Context, cfg *config, options syncOptions) error {
 func crawlAndIndex(ctx context.Context, processor *indexer, site *siteClient, base *url.URL, cfg *config, options syncOptions, checkpoint *syncCheckpoint, stats *syncStats) error {
 	page := options.StartPage
 	lastPage := 0
+	rangeLogged := false
 	for lastPage == 0 || page <= lastPage {
+		pageIndexedBefore := stats.indexed.Load()
+		pageSkippedBefore := stats.skipped.Load()
+		pageRejectedBefore := stats.rejected.Load()
+		pageMissingBefore := stats.missing.Load()
 		body, _, err := site.get(ctx, site.recentPageURL(page), false)
 		if err != nil {
 			return fmt.Errorf("抓取列表页 %d: %w", page, err)
@@ -227,6 +241,10 @@ func crawlAndIndex(ctx context.Context, processor *indexer, site *siteClient, ba
 			}
 		} else if siteLastPage < lastPage {
 			lastPage = siteLastPage
+		}
+		if !rangeLogged {
+			log.Printf("站点列表共 %d 页，本次处理第 %d 页到第 %d 页", siteLastPage, page, lastPage)
+			rangeLogged = true
 		}
 
 		candidates := make([]crawlShot, 0, len(shots))
@@ -273,10 +291,17 @@ func crawlAndIndex(ctx context.Context, processor *indexer, site *siteClient, ba
 				return err
 			}
 		}
-		if err := processSyncCandidates(ctx, processor, site, cfg.Model.Concurrency, candidates, stats); err != nil {
+		log.Printf("开始处理列表页 %d/%d：候选 %d 张", page, lastPage, len(candidates))
+		if err := processSyncCandidates(ctx, processor, site, cfg.Model.Concurrency, page, lastPage, candidates, stats); err != nil {
 			return err
 		}
-		log.Printf("已处理列表页 %d：本页候选 %d，新入库 %d", page, len(candidates), stats.indexed.Load())
+		log.Printf("列表页 %d/%d 处理完成：候选 %d，新入库 %d，跳过已有 %d，模型拒绝 %d，原图缺失 %d，累计新入库 %d",
+			page, lastPage, len(candidates),
+			stats.indexed.Load()-pageIndexedBefore,
+			stats.skipped.Load()-pageSkippedBefore,
+			stats.rejected.Load()-pageRejectedBefore,
+			stats.missing.Load()-pageMissingBefore,
+			stats.indexed.Load())
 		if boundary != "" {
 			log.Printf("已到达库中已有截图 %s，增量扫描结束", boundary)
 			break
@@ -291,20 +316,29 @@ func crawlAndIndex(ctx context.Context, processor *indexer, site *siteClient, ba
 // processor 负责下载后的图像标注和入库
 // site 用于下载尚未保存在图像存储中的原图
 // concurrency 是最大并发任务数
+// page 是当前列表页页码
+// lastPage 是本次计划处理的末页页码
 // candidates 是这一页中需要处理的新截图
 // stats 累计成功、拒绝和缺失结果
-func processSyncCandidates(ctx context.Context, processor *indexer, site *siteClient, concurrency int, candidates []crawlShot, stats *syncStats) error {
+func processSyncCandidates(ctx context.Context, processor *indexer, site *siteClient, concurrency, page, lastPage int, candidates []crawlShot, stats *syncStats) error {
 	if len(candidates) == 0 {
 		return nil
 	}
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(concurrency)
+	var completed atomic.Int64
 	for _, candidate := range candidates {
 		shot := candidate
 		group.Go(func() error {
 			if err := processSyncCandidate(groupCtx, processor, site, shot, stats); err != nil {
+				done := completed.Add(1)
+				log.Printf("列表页 %d/%d 进度 %d/%d：截图 %s 失败: %v",
+					page, lastPage, done, len(candidates), shot.ID, err)
 				return fmt.Errorf("处理截图 %s: %w", shot.ID, err)
 			}
+			done := completed.Add(1)
+			log.Printf("列表页 %d/%d 进度 %d/%d：截图 %s 已处理",
+				page, lastPage, done, len(candidates), shot.ID)
 			return nil
 		})
 	}
@@ -357,6 +391,7 @@ func processSyncCandidate(ctx context.Context, processor *indexer, site *siteCli
 		return err
 	}
 	stats.indexed.Add(1)
+	log.Printf("已入库截图 %s：image_path=%s", shot.ID, imagePath)
 	return nil
 }
 

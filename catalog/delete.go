@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"anihonne/internal/database"
 	"anihonne/internal/storage"
@@ -55,6 +56,8 @@ func runDelete(ctx context.Context, cfg *config, dryRun, deleteMeta bool, imageI
 	if len(ids) == 0 {
 		return errors.New("至少需要提供一个 IMAGE_ID")
 	}
+	startedAt := time.Now()
+	log.Printf("开始删除：请求 %d 个 image_id，dry-run=%t，delete-meta=%t", len(ids), dryRun, deleteMeta)
 	db, err := database.OpenCatalog(ctx, cfg.DBFile)
 	if err != nil {
 		return err
@@ -86,6 +89,8 @@ func runDelete(ctx context.Context, cfg *config, dryRun, deleteMeta bool, imageI
 			log.Printf("未找到 image_id，跳过: %s", imageID)
 		}
 	}
+	missingCount := len(ids) - len(entries)
+	log.Printf("删除查询完成：匹配 %d 条，未找到 %d 个", len(entries), missingCount)
 	if dryRun {
 		for _, entry := range entries {
 			fmt.Fprintf(output, "[dry-run] 将删除 id=%d image_id=%s image_path=%s\n", entry.id, entry.imageID, entry.imagePath)
@@ -93,9 +98,12 @@ func runDelete(ctx context.Context, cfg *config, dryRun, deleteMeta bool, imageI
 		if len(entries) == 0 {
 			fmt.Fprintln(output, "[dry-run] 没有匹配的截图")
 		}
+		log.Printf("dry-run 完成：将删除 %d 条，未找到 %d 个，耗时 %s",
+			len(entries), missingCount, time.Since(startedAt).Round(time.Millisecond))
 		return nil
 	}
 	if len(entries) == 0 {
+		log.Printf("没有匹配的截图，无需删除，耗时 %s", time.Since(startedAt).Round(time.Millisecond))
 		return nil
 	}
 	if err := deleteShotIndexes(ctx, tx, entries); err != nil {
@@ -104,16 +112,24 @@ func runDelete(ctx context.Context, cfg *config, dryRun, deleteMeta bool, imageI
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交删除事务: %w", err)
 	}
+	log.Printf("数据库索引已删除 %d 条，开始清理图像文件", len(entries))
 
 	var cleanupErrors []error
-	for _, entry := range entries {
+	deletedImages := 0
+	for index, entry := range entries {
 		if err := store.Delete(ctx, entry.imagePath); err != nil {
+			log.Printf("删除图像失败（%d/%d）：image_id=%s image_path=%s: %v",
+				index+1, len(entries), entry.imageID, entry.imagePath, err)
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("删除图像 %s: %w", entry.imagePath, err))
 			continue
 		}
+		deletedImages++
+		log.Printf("删除图像进度 %d/%d：image_id=%s image_path=%s",
+			index+1, len(entries), entry.imageID, entry.imagePath)
 		fmt.Fprintf(output, "已删除: image_id=%s image_path=%s\n", entry.imageID, entry.imagePath)
 	}
 	if deleteMeta {
+		log.Printf("开始清理 legacy 元数据和 ids.comma")
 		if err := removeLegacyMetadata(cfg.DataDir, entries); err != nil {
 			cleanupErrors = append(cleanupErrors, err)
 		}
@@ -122,8 +138,13 @@ func runDelete(ctx context.Context, cfg *config, dryRun, deleteMeta bool, imageI
 		}
 	}
 	if len(cleanupErrors) > 0 {
+		log.Printf("删除完成但存在清理错误：匹配 %d 条，图像删除成功 %d 条，错误 %d 个，耗时 %s",
+			len(entries), deletedImages, len(cleanupErrors),
+			time.Since(startedAt).Round(time.Millisecond))
 		return fmt.Errorf("索引已删除，但部分后续清理失败: %w", errors.Join(cleanupErrors...))
 	}
+	log.Printf("删除完成：匹配 %d 条，图像删除 %d 条，未找到 %d 个，耗时 %s",
+		len(entries), deletedImages, missingCount, time.Since(startedAt).Round(time.Millisecond))
 	return nil
 }
 

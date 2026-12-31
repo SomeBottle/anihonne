@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -67,10 +68,13 @@ func runImport(ctx context.Context, cfg *config) error {
 	if err := cfg.validateModel(); err != nil {
 		return err
 	}
+	startedAt := time.Now()
+	log.Printf("开始导入 legacy 数据：目录 %s，模型并发 %d", cfg.DataDir, cfg.Model.Concurrency)
 	records, err := collectLegacyRecords(cfg.DataDir)
 	if err != nil {
 		return err
 	}
+	log.Printf("已发现 %d 条 legacy 记录，开始检查是否已入库", len(records))
 	db, err := database.OpenCatalog(ctx, cfg.DBFile)
 	if err != nil {
 		return err
@@ -103,25 +107,32 @@ func runImport(ctx context.Context, cfg *config) error {
 	failures := make([]error, 0)
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(cfg.Model.Concurrency)
+	totalPending := len(pending)
+	var completed atomic.Int64
 	for _, record := range pending {
 		if ctx.Err() != nil {
 			break
 		}
 		item := record
 		group.Go(func() error {
-			if err := processLegacyRecord(groupCtx, processor, cfg, item, stats); err != nil {
+			err := processLegacyRecord(groupCtx, processor, cfg, item, stats)
+			done := completed.Add(1)
+			if err != nil {
 				stats.failed.Add(1)
 				failuresMu.Lock()
 				failures = append(failures, fmt.Errorf("导入 %s: %w", item.meta.ID, err))
 				failuresMu.Unlock()
 				log.Printf("导入条目 %s 失败: %v", item.meta.ID, err)
 			}
+			log.Printf("legacy 导入进度 %d/%d：image_id=%s，新入库 %d，模型拒绝 %d，失败 %d",
+				done, totalPending, item.meta.ID, stats.indexed.Load(), stats.rejected.Load(), stats.failed.Load())
 			return nil
 		})
 	}
 	_ = group.Wait()
-	log.Printf("legacy 导入结束：新入库 %d，跳过已有 %d，模型拒绝 %d，失败 %d",
-		stats.indexed.Load(), stats.skipped.Load(), stats.rejected.Load(), stats.failed.Load())
+	log.Printf("legacy 导入结束：待处理 %d，新入库 %d，跳过已有 %d，模型拒绝 %d，失败 %d，耗时 %s",
+		totalPending, stats.indexed.Load(), stats.skipped.Load(), stats.rejected.Load(), stats.failed.Load(),
+		time.Since(startedAt).Round(time.Millisecond))
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
