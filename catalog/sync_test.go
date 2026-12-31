@@ -67,6 +67,24 @@ func TestSyncIndexesAndThenResumes(t *testing.T) {
 	if modelCalls.Load() != 2 {
 		t.Fatalf("模型调用次数 = %d，期望 2", modelCalls.Load())
 	}
+	ids, _, err := readShotIDs(filepath.Join(cfg.DataDir, "ids.comma"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("首次同步后 ids.comma 数量 = %d，期望 2", len(ids))
+	}
+	metadataData, err := os.ReadFile(filepath.Join(cfg.DataDir, "metadata", "1970", "1", "map.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadataEntries map[string]json.RawMessage
+	if err := json.Unmarshal(metadataData, &metadataEntries); err != nil {
+		t.Fatal(err)
+	}
+	if len(metadataEntries) != 2 {
+		t.Fatalf("首次同步后 metadata 数量 = %d，期望 2", len(metadataEntries))
+	}
 	if !sawPrompt.Load() || !sawImage.Load() || !sawExtra.Load() || !sawHeader.Load() {
 		t.Fatalf("模型请求内容不完整: prompt=%v image=%v extra=%v header=%v", sawPrompt.Load(), sawImage.Load(), sawExtra.Load(), sawHeader.Load())
 	}
@@ -134,6 +152,23 @@ func TestSyncIndexesAndThenResumes(t *testing.T) {
 	}
 	if modelCalls.Load() != 3 {
 		t.Fatalf("新增一张截图后模型调用次数 = %d，期望 3", modelCalls.Load())
+	}
+	ids, _, err = readShotIDs(filepath.Join(cfg.DataDir, "ids.comma"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 3 {
+		t.Fatalf("新增后 ids.comma 数量 = %d，期望 3", len(ids))
+	}
+	metadataData, err = os.ReadFile(filepath.Join(cfg.DataDir, "metadata", "1970", "1", "map.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(metadataData, &metadataEntries); err != nil {
+		t.Fatal(err)
+	}
+	if len(metadataEntries) != 3 {
+		t.Fatalf("新增后 metadata 数量 = %d，期望 3", len(metadataEntries))
 	}
 	if err := db.QueryRow("SELECT COUNT(*) FROM anihonne_shots").Scan(&count); err != nil {
 		t.Fatal(err)
@@ -205,5 +240,81 @@ func TestSyncCanResumeAfterModelFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
 		t.Fatalf("恢复完成后应清理状态文件: %v", err)
+	}
+}
+
+// TestSyncWritesMetadataAndCanBeReimported 验证 sync 写出 ids.comma 和 metadata，并能在数据库重建后被 import-legacy 导入
+func TestSyncWritesMetadataAndCanBeReimported(t *testing.T) {
+	firstID := testShotID(21)
+	secondID := testShotID(22)
+	site := newFakeAnimeShotSite(t, []fakeShot{
+		{ID: firstID, Subtitle: "普通截图"},
+		{ID: secondID, Subtitle: "旧版截图", Legacy: true},
+	}, "User-agent: *\nAllow: /\n")
+	model := testModelServer(t, nil)
+	cfg := newTestCatalogConfig(t, model.URL)
+	if err := runSync(context.Background(), cfg, syncTestOptions(site.server.URL, 1)); err != nil {
+		t.Fatalf("runSync: %v", err)
+	}
+
+	ids, _, err := readShotIDs(filepath.Join(cfg.DataDir, "ids.comma"))
+	if err != nil {
+		t.Fatalf("读取 sync 写入的 ids.comma: %v", err)
+	}
+	_, firstExists := ids[firstID]
+	_, secondExists := ids[secondID]
+	if len(ids) != 2 || !firstExists || !secondExists {
+		t.Fatalf("sync 写入的 ids.comma = %v", ids)
+	}
+
+	mapPath := filepath.Join(cfg.DataDir, "metadata", "1970", "1", "map.json")
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		t.Fatalf("读取 sync 写入的 metadata: %v", err)
+	}
+	var entries map[string]shotMetadata
+	if err := json.Unmarshal(data, &entries); err != nil {
+		t.Fatalf("解析 sync 写入的 metadata: %v", err)
+	}
+	normalName := firstID + ".1080p.jpg"
+	legacyName := secondID + ".1200.jpg"
+	if len(entries) != 2 {
+		t.Fatalf("metadata 条目数 = %d，期望 2", len(entries))
+	}
+	if entry := entries[normalName]; entry.ID != firstID || entry.Subtitle != "普通截图" ||
+		entry.UploadedAt != "1970-01-01T00:00:00.001Z" || entry.Resolution != "1080p" ||
+		entry.DetailURL != site.server.URL+"/shot/"+firstID ||
+		entry.ImageURL != site.server.URL+"/uploads/"+firstID[len(firstID)-2:]+"/"+normalName {
+		t.Fatalf("普通截图 metadata 不正确: %+v", entry)
+	}
+	if entry := entries[legacyName]; entry.ID != secondID || entry.Subtitle != "旧版截图" ||
+		entry.UploadedAt != "1970-01-01T00:00:00.001Z" || entry.Resolution != "legacy_1200" ||
+		entry.DetailURL != site.server.URL+"/shot/"+secondID ||
+		entry.ImageURL != site.server.URL+"/uploads/legacy/"+secondID[len(secondID)-2:]+"/"+legacyName {
+		t.Fatalf("旧版截图 metadata 不正确: %+v", entry)
+	}
+	for _, name := range []string{normalName, legacyName} {
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, "pictures", "1970", "1", name)); err != nil {
+			t.Fatalf("sync 保存的图片 %s 不可用: %v", name, err)
+		}
+	}
+
+	// 用一个空数据库模拟数据库丢失，确认仅凭 sync 写出的 ids.comma 和 metadata 也能完成 import-legacy
+	reimportCfg := *cfg
+	reimportCfg.DBFile = filepath.Join(t.TempDir(), "reimport.db")
+	if err := runImport(context.Background(), &reimportCfg); err != nil {
+		t.Fatalf("import-legacy 导入 sync 写出的 metadata 失败: %v", err)
+	}
+	db, err := database.OpenCatalog(context.Background(), reimportCfg.DBFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM anihonne_shots").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("import-legacy 从 sync 写出的 metadata 导入的截图数 = %d，期望 2", count)
 	}
 }

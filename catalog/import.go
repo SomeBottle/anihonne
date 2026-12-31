@@ -22,8 +22,8 @@ import (
 	"anihonne/internal/storage"
 )
 
-// legacyMetadata 是参考下载脚本写入 map.json 的单条元数据结构
-type legacyMetadata struct {
+// shotMetadata 是 map.json 中单条截图的元数据结构
+type shotMetadata struct {
 	// ID 是截图唯一标识
 	ID string `json:"id"`
 	// UploadedAt 是上传时间字符串
@@ -41,7 +41,7 @@ type legacyMetadata struct {
 // legacyRecord 是一条已经定位到本地图像文件的 legacy 待导入记录
 type legacyRecord struct {
 	// meta 是 map.json 中保存的元数据
-	meta legacyMetadata
+	meta shotMetadata
 	// imagePath 是相对数据目录的正斜杠图像路径
 	imagePath string
 }
@@ -153,7 +153,7 @@ func collectLegacyRecords(dataDir string) ([]legacyRecord, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("legacy metadata 路径不是目录: %s", metadataRoot)
 	}
-	allowedIDs, hasIDs, err := readLegacyIDs(filepath.Join(dataDir, "ids.comma"))
+	allowedIDs, hasIDs, err := readShotIDs(filepath.Join(dataDir, "ids.comma"))
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +178,7 @@ func collectLegacyRecords(dataDir string) ([]legacyRecord, error) {
 		if err != nil {
 			return nil, fmt.Errorf("读取 %s: %w", mapFile, err)
 		}
-		var entries map[string]legacyMetadata
+		var entries map[string]shotMetadata
 		if err := json.Unmarshal(data, &entries); err != nil {
 			return nil, fmt.Errorf("解析 %s: %w", mapFile, err)
 		}
@@ -220,9 +220,9 @@ func collectLegacyRecords(dataDir string) ([]legacyRecord, error) {
 	return records, nil
 }
 
-// readLegacyIDs 读取 ids.comma 中的合法截图 ID 集合
+// readShotIDs 读取 ids.comma 中的合法截图 ID 集合
 // path 是 ids.comma 文件路径；文件不存在时 hasFile 为 false
-func readLegacyIDs(path string) (ids map[string]struct{}, hasFile bool, err error) {
+func readShotIDs(path string) (ids map[string]struct{}, hasFile bool, err error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return map[string]struct{}{}, false, nil

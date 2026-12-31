@@ -175,6 +175,10 @@ func runSync(ctx context.Context, cfg *config, options syncOptions) error {
 	if err := site.checkRobots(ctx); err != nil {
 		return err
 	}
+	metadataWriter, err := newSyncMetadataWriter(cfg.DataDir, base)
+	if err != nil {
+		return err
+	}
 
 	statePath := filepath.Join(cfg.DataDir, "db", syncStateFileName)
 	var checkpoint *syncCheckpoint
@@ -188,7 +192,7 @@ func runSync(ctx context.Context, cfg *config, options syncOptions) error {
 		}
 	}
 	stats := &syncStats{}
-	if err := crawlAndIndex(ctx, processor, site, base, cfg, options, checkpoint, stats); err != nil {
+	if err := crawlAndIndex(ctx, processor, site, metadataWriter, base, cfg, options, checkpoint, stats); err != nil {
 		log.Printf("同步未完成：新入库 %d，跳过已有 %d，模型拒绝 %d，原图缺失 %d，耗时 %s",
 			stats.indexed.Load(), stats.skipped.Load(), stats.rejected.Load(), stats.missing.Load(),
 			time.Since(startedAt).Round(time.Millisecond))
@@ -209,12 +213,13 @@ func runSync(ctx context.Context, cfg *config, options syncOptions) error {
 // ctx 用于取消整次同步
 // processor 负责标注和写库
 // site 是所有站点请求共用的限速客户端
+// metadataWriter 负责把新截图写入 metadata 和 ids.comma
 // base 是解析页面链接使用的站点根 URL
 // cfg 提供模型并发数
 // options 指定起始页、页数上限和是否全量扫描
 // checkpoint 为 nil 表示全量模式，否则保存增量同步的已开始 ID
 // stats 累计各处理结果的数量
-func crawlAndIndex(ctx context.Context, processor *indexer, site *siteClient, base *url.URL, cfg *config, options syncOptions, checkpoint *syncCheckpoint, stats *syncStats) error {
+func crawlAndIndex(ctx context.Context, processor *indexer, site *siteClient, metadataWriter *syncMetadataWriter, base *url.URL, cfg *config, options syncOptions, checkpoint *syncCheckpoint, stats *syncStats) error {
 	page := options.StartPage
 	lastPage := 0
 	rangeLogged := false
@@ -292,7 +297,7 @@ func crawlAndIndex(ctx context.Context, processor *indexer, site *siteClient, ba
 			}
 		}
 		log.Printf("开始处理列表页 %d/%d：候选 %d 张", page, lastPage, len(candidates))
-		if err := processSyncCandidates(ctx, processor, site, cfg.Model.Concurrency, page, lastPage, candidates, stats); err != nil {
+		if err := processSyncCandidates(ctx, processor, site, metadataWriter, cfg.Model.Concurrency, page, lastPage, candidates, stats); err != nil {
 			return err
 		}
 		log.Printf("列表页 %d/%d 处理完成：候选 %d，新入库 %d，跳过已有 %d，模型拒绝 %d，原图缺失 %d，累计新入库 %d",
@@ -315,12 +320,13 @@ func crawlAndIndex(ctx context.Context, processor *indexer, site *siteClient, ba
 // ctx 在任一候选处理失败时会取消其余候选
 // processor 负责下载后的图像标注和入库
 // site 用于下载尚未保存在图像存储中的原图
+// metadataWriter 负责把新截图写入 metadata 和 ids.comma
 // concurrency 是最大并发任务数
 // page 是当前列表页页码
 // lastPage 是本次计划处理的末页页码
 // candidates 是这一页中需要处理的新截图
 // stats 累计成功、拒绝和缺失结果
-func processSyncCandidates(ctx context.Context, processor *indexer, site *siteClient, concurrency, page, lastPage int, candidates []crawlShot, stats *syncStats) error {
+func processSyncCandidates(ctx context.Context, processor *indexer, site *siteClient, metadataWriter *syncMetadataWriter, concurrency, page, lastPage int, candidates []crawlShot, stats *syncStats) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -330,7 +336,7 @@ func processSyncCandidates(ctx context.Context, processor *indexer, site *siteCl
 	for _, candidate := range candidates {
 		shot := candidate
 		group.Go(func() error {
-			if err := processSyncCandidate(groupCtx, processor, site, shot, stats); err != nil {
+			if err := processSyncCandidate(groupCtx, processor, site, metadataWriter, shot, stats); err != nil {
 				done := completed.Add(1)
 				log.Printf("列表页 %d/%d 进度 %d/%d：截图 %s 失败: %v",
 					page, lastPage, done, len(candidates), shot.ID, err)
@@ -349,9 +355,10 @@ func processSyncCandidates(ctx context.Context, processor *indexer, site *siteCl
 // ctx 用于取消站点请求、模型请求和数据库事务
 // processor 负责标注与索引
 // site 用于缺失原图时的下载
+// metadataWriter 负责把新截图写入 metadata 和 ids.comma
 // shot 是待处理的列表项
 // stats 记录本次结果
-func processSyncCandidate(ctx context.Context, processor *indexer, site *siteClient, shot crawlShot, stats *syncStats) error {
+func processSyncCandidate(ctx context.Context, processor *indexer, site *siteClient, metadataWriter *syncMetadataWriter, shot crawlShot, stats *syncStats) error {
 	imagePath := buildImagePath(shot.ID, "", shot.Legacy)
 	original, stored, err := processor.readStoredImage(ctx, imagePath)
 	if err != nil {
@@ -386,6 +393,9 @@ func processSyncCandidate(ctx context.Context, processor *indexer, site *siteCli
 			return err
 		}
 	}
+	if err := metadataWriter.record(ctx, shot, imagePath); err != nil {
+		return err
+	}
 	record := shotRecord{ImageID: shot.ID, ImagePath: imagePath, Subtitle: shot.Subtitle, ImageURL: shot.ImageURL}
 	if err := processor.insertShot(ctx, record, decision); err != nil {
 		return err
@@ -414,7 +424,7 @@ func cuidTime(imageID string) time.Time {
 }
 
 // uploadTime 优先使用元数据中的上传时间，缺失或非法时回退到 image_id 内的 CUID 时间
-// uploadedAt 是 legacy 元数据中的 uploaded_at 字段
+// uploadedAt 是 metadata 中的 uploaded_at 字段
 // imageID 是截图唯一标识
 func uploadTime(uploadedAt, imageID string) time.Time {
 	if value := strings.TrimSpace(uploadedAt); value != "" {

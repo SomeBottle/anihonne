@@ -39,7 +39,7 @@ func seedLegacyArchive(t *testing.T, dataDir string) (string, string, string) {
 		t.Fatal(err)
 	}
 	mapPath := filepath.Join(metadataDir, "map.json")
-	entries := map[string]legacyMetadata{
+	entries := map[string]shotMetadata{
 		firstFile: {
 			ID: firstID, UploadedAt: "2024-01-02T03:04:05Z", Subtitle: "今天也要加油",
 			ImageURL:   "https://as2.bitinn.net/uploads/01/" + firstID + ".1080p.jpg",
@@ -180,7 +180,7 @@ func TestImportLegacyAndDeleteWithMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var entries map[string]legacyMetadata
+	var entries map[string]shotMetadata
 	if err := json.Unmarshal(mapAfter, &entries); err != nil {
 		t.Fatal(err)
 	}
