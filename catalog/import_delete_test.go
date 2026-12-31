@@ -14,11 +14,11 @@ import (
 	"anihonne/internal/database"
 )
 
-// seedLegacyArchive 在 dataDir 中创建一个符合参考下载脚本布局的两条 legacy 数据
+// seedImportData 在 dataDir 中创建符合参考下载脚本布局的两条导入数据
 // t 是当前测试
 // dataDir 是模拟数据根目录
 // 返回两条截图的 ID 与 map.json 路径
-func seedLegacyArchive(t *testing.T, dataDir string) (string, string, string) {
+func seedImportData(t *testing.T, dataDir string) (string, string, string) {
 	t.Helper()
 	firstID := testShotID(101)
 	secondID := testShotID(102)
@@ -64,15 +64,15 @@ func seedLegacyArchive(t *testing.T, dataDir string) (string, string, string) {
 	return firstID, secondID, mapPath
 }
 
-// TestImportLegacyAndDeleteWithMetadata 端到端验证导入、幂等跳过、预览删除、实际删除和元数据清理
-func TestImportLegacyAndDeleteWithMetadata(t *testing.T) {
+// TestImportAndDeleteWithMetadata 端到端验证导入、幂等跳过、预览删除、实际删除和元数据清理
+func TestImportAndDeleteWithMetadata(t *testing.T) {
 	var modelCalls atomic.Int64
 	model := testModelServer(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
 		modelCalls.Add(1)
 		writeModelAnswer(w, validAnnotation)
 	})
 	cfg := newTestCatalogConfig(t, model.URL)
-	firstID, secondID, mapPath := seedLegacyArchive(t, cfg.DataDir)
+	firstID, secondID, mapPath := seedImportData(t, cfg.DataDir)
 	if err := runImport(context.Background(), cfg); err != nil {
 		t.Fatalf("runImport: %v", err)
 	}

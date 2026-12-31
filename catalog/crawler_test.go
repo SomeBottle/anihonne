@@ -18,7 +18,7 @@ func mustParseSiteURL(t *testing.T, raw string) *url.URL {
 	return parsed
 }
 
-// TestParseRecentCards 验证普通与 legacy 卡片、alt 字幕、正文回退字幕、相对链接及分页末页解析
+// TestParseRecentCards 验证普通与旧版布局卡片、alt 字幕、正文回退字幕、相对链接及分页末页解析
 func TestParseRecentCards(t *testing.T) {
 	base := mustParseSiteURL(t, "https://as2.bitinn.net/")
 	body := `<!doctype html><html><body>
@@ -28,9 +28,9 @@ func TestParseRecentCards(t *testing.T) {
   <div class="card-footer"><a href="/shot/abc123">详情</a></div>
 </div>
 <div class="card">
-  <div class="card-image"><img src="https://as2.bitinn.net/uploads/legacy/99/legacy99.1200.jpg"></div>
+  <div class="card-image"><img src="https://as2.bitinn.net/uploads/legacy/99/oldshot99.1200.jpg"></div>
   <div class="card-body"><p>  <span>第二张</span>字幕  </p></div>
-  <div class="card-footer"><a href="https://as2.bitinn.net/shot/legacy99/">详情</a></div>
+  <div class="card-footer"><a href="https://as2.bitinn.net/shot/oldshot99/">详情</a></div>
 </div>
 <div class="card"><a href="/about">广告</a></div>
 <div class="pagination">
@@ -48,13 +48,13 @@ func TestParseRecentCards(t *testing.T) {
 	if len(shots) != 2 {
 		t.Fatalf("shots 数量 = %d，期望 2: %+v", len(shots), shots)
 	}
-	if shots[0].ID != "abc123" || shots[0].Subtitle != "第一张字幕" || shots[0].Legacy ||
+	if shots[0].ID != "abc123" || shots[0].Subtitle != "第一张字幕" || shots[0].OldLayout ||
 		shots[0].ImageURL != "https://as2.bitinn.net/uploads/23/abc123.1080p.jpg" {
 		t.Fatalf("普通卡片解析错误: %+v", shots[0])
 	}
-	if shots[1].ID != "legacy99" || shots[1].Subtitle != "第二张字幕" || !shots[1].Legacy ||
-		shots[1].ImageURL != "https://as2.bitinn.net/uploads/legacy/99/legacy99.1200.jpg" {
-		t.Fatalf("legacy 卡片解析错误: %+v", shots[1])
+	if shots[1].ID != "oldshot99" || shots[1].Subtitle != "第二张字幕" || !shots[1].OldLayout ||
+		shots[1].ImageURL != "https://as2.bitinn.net/uploads/legacy/99/oldshot99.1200.jpg" {
+		t.Fatalf("旧版布局卡片解析错误: %+v", shots[1])
 	}
 }
 

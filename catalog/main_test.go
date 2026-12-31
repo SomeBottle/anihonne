@@ -13,7 +13,7 @@ func TestRunCLIHelpAndUnknownCommand(t *testing.T) {
 	if code := runCLI(context.Background(), []string{"--help"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("--help 退出码 = %d", code)
 	}
-	if !strings.Contains(stdout.String(), "catalog sync") || !strings.Contains(stdout.String(), "catalog import-legacy") {
+	if !strings.Contains(stdout.String(), "catalog sync") || !strings.Contains(stdout.String(), "catalog import") {
 		t.Fatalf("帮助文本缺少子命令: %s", stdout.String())
 	}
 	stdout.Reset()
@@ -36,7 +36,7 @@ func TestRunCLIHelpAndUnknownCommand(t *testing.T) {
 
 // TestSubcommandHelp 验证各子命令的 -h 返回成功并输出参数说明
 func TestSubcommandHelp(t *testing.T) {
-	for _, command := range []string{"sync", "import-legacy", "delete", "optimize", "annotate"} {
+	for _, command := range []string{"sync", "import", "delete", "optimize", "annotate"} {
 		var stderr bytes.Buffer
 		if code := runCLI(context.Background(), []string{command, "-h"}, &bytes.Buffer{}, &stderr); code != 0 {
 			t.Errorf("%s -h 退出码 = %d，stderr=%s", command, code, stderr.String())

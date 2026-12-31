@@ -43,8 +43,8 @@ type crawlShot struct {
 	ID string `json:"id"`
 	// Subtitle 是列表页提供的原始字幕
 	Subtitle string `json:"subtitle"`
-	// Legacy 表示该截图属于旧版布局并使用 1200 后缀
-	Legacy bool `json:"legacy"`
+	// OldLayout 表示该截图属于旧版布局并使用 1200 后缀
+	OldLayout bool `json:"old_layout"`
 	// ImageURL 是可下载的完整图像地址
 	ImageURL string `json:"image_url"`
 }
@@ -312,7 +312,7 @@ func parseRecent(body []byte, base *url.URL) ([]crawlShot, int, error) {
 		imageID := match[1]
 		folder := imageID[len(imageID)-2:]
 		var thumbnail *html.Node
-		legacy := false
+		oldLayout := false
 		for _, candidate := range images {
 			resolved := resolveSameSite(attribute(candidate, "src"), base)
 			if resolved == nil {
@@ -320,7 +320,7 @@ func parseRecent(body []byte, base *url.URL) ([]crawlShot, int, error) {
 			}
 			if resolved.Path == fmt.Sprintf("/uploads/legacy/%s/%s.1200.jpg", folder, imageID) {
 				thumbnail = candidate
-				legacy = true
+				oldLayout = true
 				break
 			}
 			if resolved.Path == fmt.Sprintf("/uploads/%s/%s.720p.jpg", folder, imageID) {
@@ -347,11 +347,11 @@ func parseRecent(body []byte, base *url.URL) ([]crawlShot, int, error) {
 			subtitle = strings.TrimSpace(textContent(paragraph))
 		}
 		imagePath := fmt.Sprintf("/uploads/%s/%s.1080p.jpg", folder, imageID)
-		if legacy {
+		if oldLayout {
 			imagePath = fmt.Sprintf("/uploads/legacy/%s/%s.1200.jpg", folder, imageID)
 		}
 		imageURL := base.ResolveReference(&url.URL{Path: imagePath}).String()
-		shots = append(shots, crawlShot{ID: imageID, Subtitle: subtitle, Legacy: legacy, ImageURL: imageURL})
+		shots = append(shots, crawlShot{ID: imageID, Subtitle: subtitle, OldLayout: oldLayout, ImageURL: imageURL})
 	}
 	if len(shots) == 0 {
 		return nil, 0, fmt.Errorf("列表页没有解析到任何截图卡片")

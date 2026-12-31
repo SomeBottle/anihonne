@@ -33,7 +33,7 @@ AniHonne/
 │   ├── main.go          # CLI 入口
 │   ├── config.go        # catalog 专属配置
 │   ├── sync.go          # catalog sync
-│   ├── import.go        # catalog import-legacy
+│   ├── import.go        # catalog import
 │   ├── delete.go        # catalog delete
 │   ├── optimize.go      # catalog optimize
 │   ├── crawler.go       # AnimeShot 数据抓取

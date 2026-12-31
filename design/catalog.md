@@ -385,7 +385,7 @@ ANIHONNE_MODEL_IMAGE_QUALITY=85
 
 ```bash
 catalog sync  # 从数据源增量同步（包括上述的标注、预处理、入库等工序）
-catalog import-legacy # 导入现有 reference/animeshot_downloader.py 产生的图像和元数据（也包括上述的标注、预处理、入库等工序）
+catalog import # 导入现有 reference/animeshot_downloader.py 或者 sync 产生的图像和元数据（也包括上述的标注、预处理、入库等工序）
 catalog optimize # 优化数据库索引
 catalog delete   # 删除条目
 catalog annotate # 用来测试模型标注效果
@@ -394,7 +394,7 @@ catalog annotate # 用来测试模型标注效果
 # catalog serve
 ```
 
-无论是 `sync` 还是 `import-legacy`，catalog 应该都要**具备可中断可恢复能力**，例如在处理第 300 张时因为 API 超时而退出，下次执行应该能继续处理剩余截图，而不是重新抓取并调用前 300 张截图的标注 API。  
+无论是 `sync` 还是 `import`，catalog 应该都要**具备可中断可恢复能力**，例如在处理第 300 张时因为 API 超时而退出，下次执行应该能继续处理剩余截图，而不是重新抓取并调用前 300 张截图的标注 API。  
 
 ### 3.1. catalog sync
 
@@ -424,12 +424,12 @@ catalog sync
 
 实现这个后，结合 UNIX Cron 我可以很轻松地安排截图的自动同步。  
 
-### 3.2. catalog import-legacy
+### 3.2. catalog import
 
-导入现存 `reference/animeshot_downloader.py` 脚本产生的本地数据。  
+导入现存 `reference/animeshot_downloader.py` 脚本或者 sync 产生的本地数据。  
 
 ```bash
-catalog import-legacy
+catalog import
   -h, --help # 显示帮助
   # 上面环境变量能配置的，这里命令行参数也都能覆盖配置，只不过没有 ANIHONNE 前缀
   --data-dir xxx

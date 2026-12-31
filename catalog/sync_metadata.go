@@ -58,7 +58,7 @@ func (a *syncMetadataWriter) record(ctx context.Context, shot crawlShot, imagePa
 		uploadedAt = at.UTC().Format("2006-01-02T15:04:05.000") + "Z"
 	}
 	resolution := "1080p"
-	if shot.Legacy {
+	if shot.OldLayout {
 		resolution = "legacy_1200"
 	}
 	metadata := shotMetadata{

@@ -47,8 +47,8 @@ type fakeShot struct {
 	ID string
 	// Subtitle 是原始字幕
 	Subtitle string
-	// Legacy 为 true 时使用旧版图片目录和 1200 后缀
-	Legacy bool
+	// OldLayout 为 true 时使用旧版图片目录和 1200 后缀
+	OldLayout bool
 }
 
 // fakeAnimeShotSite 在 httptest.Server 上模拟 animeshot 列表页与图片资源
@@ -86,7 +86,7 @@ func newFakeAnimeShotSite(t *testing.T, shots []fakeShot, robotsBody string) *fa
 			for _, shot := range site.shots {
 				folder := shot.ID[len(shot.ID)-2:]
 				imagePath := fmt.Sprintf("/uploads/%s/%s.720p.jpg", folder, shot.ID)
-				if shot.Legacy {
+				if shot.OldLayout {
 					imagePath = fmt.Sprintf("/uploads/legacy/%s/%s.1200.jpg", folder, shot.ID)
 				}
 				builder.WriteString(`<div class="card"><div class="card-image"><img src="`)

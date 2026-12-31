@@ -243,13 +243,13 @@ func TestSyncCanResumeAfterModelFailure(t *testing.T) {
 	}
 }
 
-// TestSyncWritesMetadataAndCanBeReimported 验证 sync 写出 ids.comma 和 metadata，并能在数据库重建后被 import-legacy 导入
+// TestSyncWritesMetadataAndCanBeReimported 验证 sync 写出 ids.comma 和 metadata，并能在数据库重建后通过 import 导入
 func TestSyncWritesMetadataAndCanBeReimported(t *testing.T) {
 	firstID := testShotID(21)
 	secondID := testShotID(22)
 	site := newFakeAnimeShotSite(t, []fakeShot{
 		{ID: firstID, Subtitle: "普通截图"},
-		{ID: secondID, Subtitle: "旧版截图", Legacy: true},
+		{ID: secondID, Subtitle: "旧版截图", OldLayout: true},
 	}, "User-agent: *\nAllow: /\n")
 	model := testModelServer(t, nil)
 	cfg := newTestCatalogConfig(t, model.URL)
@@ -277,7 +277,7 @@ func TestSyncWritesMetadataAndCanBeReimported(t *testing.T) {
 		t.Fatalf("解析 sync 写入的 metadata: %v", err)
 	}
 	normalName := firstID + ".1080p.jpg"
-	legacyName := secondID + ".1200.jpg"
+	oldLayoutName := secondID + ".1200.jpg"
 	if len(entries) != 2 {
 		t.Fatalf("metadata 条目数 = %d，期望 2", len(entries))
 	}
@@ -287,23 +287,23 @@ func TestSyncWritesMetadataAndCanBeReimported(t *testing.T) {
 		entry.ImageURL != site.server.URL+"/uploads/"+firstID[len(firstID)-2:]+"/"+normalName {
 		t.Fatalf("普通截图 metadata 不正确: %+v", entry)
 	}
-	if entry := entries[legacyName]; entry.ID != secondID || entry.Subtitle != "旧版截图" ||
+	if entry := entries[oldLayoutName]; entry.ID != secondID || entry.Subtitle != "旧版截图" ||
 		entry.UploadedAt != "1970-01-01T00:00:00.001Z" || entry.Resolution != "legacy_1200" ||
 		entry.DetailURL != site.server.URL+"/shot/"+secondID ||
-		entry.ImageURL != site.server.URL+"/uploads/legacy/"+secondID[len(secondID)-2:]+"/"+legacyName {
+		entry.ImageURL != site.server.URL+"/uploads/legacy/"+secondID[len(secondID)-2:]+"/"+oldLayoutName {
 		t.Fatalf("旧版截图 metadata 不正确: %+v", entry)
 	}
-	for _, name := range []string{normalName, legacyName} {
+	for _, name := range []string{normalName, oldLayoutName} {
 		if _, err := os.Stat(filepath.Join(cfg.DataDir, "pictures", "1970", "1", name)); err != nil {
 			t.Fatalf("sync 保存的图片 %s 不可用: %v", name, err)
 		}
 	}
 
-	// 用一个空数据库模拟数据库丢失，确认仅凭 sync 写出的 ids.comma 和 metadata 也能完成 import-legacy
+	// 用一个空数据库模拟数据库丢失，确认仅凭 sync 写出的 ids.comma 和 metadata 也能完成 import
 	reimportCfg := *cfg
 	reimportCfg.DBFile = filepath.Join(t.TempDir(), "reimport.db")
 	if err := runImport(context.Background(), &reimportCfg); err != nil {
-		t.Fatalf("import-legacy 导入 sync 写出的 metadata 失败: %v", err)
+		t.Fatalf("import 导入 sync 写出的 metadata 失败: %v", err)
 	}
 	db, err := database.OpenCatalog(context.Background(), reimportCfg.DBFile)
 	if err != nil {
@@ -315,6 +315,6 @@ func TestSyncWritesMetadataAndCanBeReimported(t *testing.T) {
 		t.Fatal(err)
 	}
 	if count != 2 {
-		t.Fatalf("import-legacy 从 sync 写出的 metadata 导入的截图数 = %d，期望 2", count)
+		t.Fatalf("import 从 sync 写出的 metadata 导入的截图数 = %d，期望 2", count)
 	}
 }

@@ -1,4 +1,4 @@
-// catalog 包实现 AniHonne 的站点同步、legacy 数据导入、标注测试、删除和索引优化命令行
+// catalog 包实现 AniHonne 的站点同步、本地数据导入、标注测试、删除和索引优化命令行
 package main
 
 import (
@@ -36,7 +36,7 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch command {
 	case "sync":
 		return runSyncCommand(ctx, args[1:], stderr)
-	case "import-legacy":
+	case "import":
 		return runImportCommand(ctx, args[1:], stderr)
 	case "delete":
 		return runDeleteCommand(ctx, args[1:], stdout, stderr)
@@ -58,7 +58,7 @@ func printCatalogUsage(writer io.Writer) {
 	fmt.Fprintln(writer)
 	fmt.Fprintln(writer, "用法:")
 	fmt.Fprintln(writer, "  catalog sync [参数]           从 animeshot 增量同步并构建索引")
-	fmt.Fprintln(writer, "  catalog import-legacy [参数]  导入下载脚本产生的本地数据")
+	fmt.Fprintln(writer, "  catalog import [参数]         导入下载脚本或 sync 产生的本地数据")
 	fmt.Fprintln(writer, "  catalog delete [参数] IMAGE_ID [IMAGE_ID ...]")
 	fmt.Fprintln(writer, "  catalog optimize [参数]       优化 FTS5 全文索引")
 	fmt.Fprintln(writer, "  catalog annotate [参数] IMAGE_PATH  测试模型标注并输出结果")
@@ -103,36 +103,36 @@ func runSyncCommand(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-// runImportCommand 处理 catalog import-legacy 子命令的参数解析和执行
+// runImportCommand 处理 catalog import 子命令的参数解析和执行
 // ctx 用于向导入过程传递取消信号
 // args 是该子命令的参数
 // stderr 用于输出参数错误
 func runImportCommand(ctx context.Context, args []string, stderr io.Writer) int {
 	cfg, err := newConfigFromEnv()
 	if err != nil {
-		fmt.Fprintf(stderr, "catalog import-legacy: %v\n", err)
+		fmt.Fprintf(stderr, "catalog import: %v\n", err)
 		return 1
 	}
-	fs := flag.NewFlagSet("catalog import-legacy", flag.ContinueOnError)
+	fs := flag.NewFlagSet("catalog import", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	registerConfigFlags(fs, cfg)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "用法: catalog import-legacy [参数]")
+		fmt.Fprintln(stderr, "用法: catalog import [参数]")
 		fs.PrintDefaults()
 	}
 	if code, done := parseFlags(fs, args); done {
 		return code
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintf(stderr, "catalog import-legacy 不接受位置参数: %v\n", fs.Args())
+		fmt.Fprintf(stderr, "catalog import 不接受位置参数: %v\n", fs.Args())
 		return 2
 	}
 	if err := cfg.normalizePaths(); err != nil {
-		fmt.Fprintf(stderr, "catalog import-legacy: %v\n", err)
+		fmt.Fprintf(stderr, "catalog import: %v\n", err)
 		return 1
 	}
 	if err := runImport(ctx, cfg); err != nil {
-		fmt.Fprintf(stderr, "catalog import-legacy: %v\n", err)
+		fmt.Fprintf(stderr, "catalog import: %v\n", err)
 		return 1
 	}
 	return 0

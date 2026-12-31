@@ -29,7 +29,7 @@ type deletableShot struct {
 	imagePath string
 }
 
-// runDelete 按 image_id 删除截图索引、全文索引、关联及可选的图像和 legacy 元数据
+// runDelete 按 image_id 删除截图索引、全文索引、关联及可选的图像和 metadata
 // ctx 用于取消查询、事务和存储删除请求
 // cfg 是 catalog 配置
 // dryRun 为 true 时只打印将删除的条目，不修改任何数据
@@ -129,11 +129,11 @@ func runDelete(ctx context.Context, cfg *config, dryRun, deleteMeta bool, imageI
 		fmt.Fprintf(output, "已删除: image_id=%s image_path=%s\n", entry.imageID, entry.imagePath)
 	}
 	if deleteMeta {
-		log.Printf("开始清理 legacy 元数据和 ids.comma")
-		if err := removeLegacyMetadata(cfg.DataDir, entries); err != nil {
+		log.Printf("开始清理 metadata 和 ids.comma")
+		if err := removeShotMetadata(cfg.DataDir, entries); err != nil {
 			cleanupErrors = append(cleanupErrors, err)
 		}
-		if err := removeLegacyIDs(cfg.DataDir, entries); err != nil {
+		if err := removeShotIDs(cfg.DataDir, entries); err != nil {
 			cleanupErrors = append(cleanupErrors, err)
 		}
 	}
@@ -201,10 +201,10 @@ func deleteShotIndexes(ctx context.Context, tx *sql.Tx, entries []deletableShot)
 	return nil
 }
 
-// removeLegacyMetadata 从每个受影响月份 map.json 中删除对应图片文件名
-// dataDir 是 legacy 数据根目录
+// removeShotMetadata 从每个受影响月份 map.json 中删除对应图片文件名
+// dataDir 是数据根目录
 // entries 是已经从数据库删除的条目
-func removeLegacyMetadata(dataDir string, entries []deletableShot) error {
+func removeShotMetadata(dataDir string, entries []deletableShot) error {
 	updates := make(map[string]map[string]struct{})
 	for _, entry := range entries {
 		normalized := strings.TrimPrefix(path.Clean(strings.ReplaceAll(entry.imagePath, "\\", "/")), "/")
@@ -254,10 +254,10 @@ func removeLegacyMetadata(dataDir string, entries []deletableShot) error {
 	return errors.Join(allErrors...)
 }
 
-// removeLegacyIDs 从 ids.comma 中移除已删除的截图 ID，并原子写回文件
-// dataDir 是 legacy 数据根目录
+// removeShotIDs 从 ids.comma 中移除已删除的截图 ID，并原子写回文件
+// dataDir 是数据根目录
 // entries 是已经从数据库删除的条目
-func removeLegacyIDs(dataDir string, entries []deletableShot) error {
+func removeShotIDs(dataDir string, entries []deletableShot) error {
 	file := filepath.Join(dataDir, "ids.comma")
 	data, err := os.ReadFile(file)
 	if os.IsNotExist(err) {

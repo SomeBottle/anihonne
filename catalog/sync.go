@@ -359,7 +359,7 @@ func processSyncCandidates(ctx context.Context, processor *indexer, site *siteCl
 // shot 是待处理的列表项
 // stats 记录本次结果
 func processSyncCandidate(ctx context.Context, processor *indexer, site *siteClient, metadataWriter *syncMetadataWriter, shot crawlShot, stats *syncStats) error {
-	imagePath := buildImagePath(shot.ID, "", shot.Legacy)
+	imagePath := buildImagePath(shot.ID, "", shot.OldLayout)
 	original, stored, err := processor.readStoredImage(ctx, imagePath)
 	if err != nil {
 		return err
@@ -438,15 +438,15 @@ func uploadTime(uploadedAt, imageID string) time.Time {
 // buildImagePath 按参考下载脚本的目录布局生成新抓取截图的相对存储路径
 // imageID 是合法的截图 ID
 // uploadedAt 是列表元数据中的上传时间，可为空
-// legacy 为 true 时使用 1200 后缀，否则使用 1080p 后缀
-func buildImagePath(imageID, uploadedAt string, legacy bool) string {
+// oldLayout 为 true 时使用 1200 后缀，否则使用 1080p 后缀
+func buildImagePath(imageID, uploadedAt string, oldLayout bool) string {
 	year, month := "unknown", "unknown"
 	if at := uploadTime(uploadedAt, imageID); !at.IsZero() {
 		year = fmt.Sprintf("%04d", at.Year())
 		month = strconv.Itoa(int(at.Month()))
 	}
 	suffix := "1080p"
-	if legacy {
+	if oldLayout {
 		suffix = "1200"
 	}
 	return path.Join("pictures", year, month, imageID+"."+suffix+".jpg")

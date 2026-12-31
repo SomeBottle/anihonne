@@ -27,7 +27,7 @@ catalog 与 search 共用以下环境变量:
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `ANIHONNE_DATA_DIR` | `./data` | 数据目录。保存数据库目录、本地图像以及 legacy 元数据 |
+| `ANIHONNE_DATA_DIR` | `./data` | 数据目录。保存数据库目录、本地图像以及图像元数据 |
 | `ANIHONNE_DATA_DB_FILE` | `$ANIHONNE_DATA_DIR/db/anihonne.db` | SQLite 数据库文件路径 |
 | `ANIHONNE_SIMPLE_EXTENSION` | 使用内嵌扩展 | 自定义 simple 动态库路径。程序内嵌 Windows/Linux amd64 版本，其他平台需要指定 |
 
@@ -50,7 +50,7 @@ catalog 与 search 共用以下环境变量:
 
 #### 多模态模型
 
-用于 `catalog sync` 与 `catalog import-legacy`。
+用于 `catalog sync` 与 `catalog import`。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
